@@ -6,11 +6,11 @@
 
 **Turn match data into match wins.**
 
-Upload a video of a singles tennis match. Each player gets a report that ranks what cost them the most points, with a tactic, a habit and a drill for each fix. It's made for junior and high school players and their coaches.
+Film a singles tennis match on a phone. Each player gets a report that ranks what cost them the most points, with a tactic, a habit and a drill for each fix, and a coach sees the whole team's weak spots on one page. It's made for junior and high school players and their coaches.
 
 *Built by a player, for players.*
 
-[**See an example report**](https://rudragoel10--tennis-perf-app-web-app.modal.run/report?job=76a383379d90) · [Open the app](https://rudragoel10--tennis-perf-app-web-app.modal.run)
+[**See an example report**](https://rudragoel10--tennis-perf-app-web-app.modal.run/example) · [Open the app](https://rudragoel10--tennis-perf-app-web-app.modal.run)
 
 ![Python](https://img.shields.io/badge/Python-3.12-2F5D3A?logo=python&logoColor=white)
 ![JavaScript](https://img.shields.io/badge/JavaScript-HTML%20%2B%20CSS-2F5D3A?logo=javascript&logoColor=white)
@@ -33,33 +33,35 @@ This problem is not only mine, of course. Not every player has a private coach, 
 
 Using the app takes three steps, and the player only has to do the first two.
 
-1. **Add your match.** Upload the video after the match, or use **Record match** to send it from your phone while you play.
+1. **Add your match.** Sign in, then upload the video after the match, or use **Record match** to send it from your phone while you play. In **hands-free** mode the phone talks you through aiming it, marks the court and starts recording by itself.
 2. **Check the court.** The app finds the court lines by itself and places the dots, so you only have to check them and name both players.
 3. **Get the report.** For a 12-minute clip, the analysis takes about five minutes once the video is in.
 
 Each player gets their own report, and it is built to be acted on right away:
 
 - **Your #1 fix**, then the **top 3 things to fix**, ranked by how many points each one cost.
-- A **tactic, habit and drill** for every fix, plus the **times in the video** where those points were lost.
-- Points won, serves in, aces, double faults, shots per rally, and what to **keep doing**.
-- **Save as PDF**, so a player can send the report to their coach before a lesson.
+- A **tactic, habit and drill** for every fix, and **video clips of the points it cost**, with the score and the ball marked on screen.
+- What **went well**, how each point was lost or won, and first and second serve percentages.
+- **Share with your coach** or **Save as PDF**, so the report reaches the coach before a lesson.
+
+Players and coaches have accounts. A player's dashboard shows their fixes and trends across matches, and a coach's team page shows the team's common weak spots with a team drill, plus each player's #1 fix.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/report-top.png" alt="Report: the #1 fix, points won and serves in"></td>
-    <td width="50%"><img src="docs/screenshots/report-fixes.png" alt="Report: how points were lost and the top 3 things to fix"></td>
+    <td width="50%"><img src="docs/screenshots/report-top.jpg" alt="Report: the #1 fix, video of the lost points and the top 3 fixes"></td>
+    <td width="50%"><img src="docs/screenshots/report-details.jpg" alt="Report: what went well and how the points were lost"></td>
   </tr>
   <tr>
-    <td align="center"><sub>The report opens on the player's #1 fix</sub></td>
-    <td align="center"><sub>Every lost point is sorted, then ranked into the top 3 fixes</sub></td>
+    <td align="center"><sub>The report opens on the player's #1 fix and the points it cost</sub></td>
+    <td align="center"><sub>What went well, and where every lost point went</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/new-analysis.jpg" alt="New analysis: upload a video or record the match"></td>
-    <td width="50%"><img src="docs/screenshots/how-to-film.jpg" alt="How to film your match: where to put the phone, in 5 steps"></td>
+    <td width="50%"><img src="docs/screenshots/coaches.jpg" alt="For coaches: the team's weak spot with a team drill"></td>
+    <td width="50%"><img src="docs/screenshots/account.jpg" alt="Accounts: sign in, join a team, play solo or set up a team as a coach"></td>
   </tr>
   <tr>
-    <td align="center"><sub>Three steps: add the match, mark the court, wait</sub></td>
-    <td align="center"><sub>A built-in guide for where to put the phone</sub></td>
+    <td align="center"><sub>Coaches see the team's weak spots on one page</sub></td>
+    <td align="center"><sub>Accounts for players, teams and coaches</sub></td>
   </tr>
 </table>
 
@@ -72,7 +74,7 @@ flowchart LR
     C --> D[Hits, bounces,<br/>in or out]
     D --> E[Who won each point<br/>two-serve rules]
     E --> F[Rank what cost<br/>the most points]
-    F --> G[Claude Haiku writes<br/>tactic, habit, drill]
+    F --> G[Claude writes<br/>tactic, habit, drill]
     G --> H[Report for<br/>each player]
 ```
 
@@ -81,17 +83,18 @@ flowchart LR
 - **Court mapping.** The app finds the court by masking the white paint, detecting straight lines, and testing pairs of lines against a model of a real court. From that fit, it computes a **homography** (a map from the video picture to a flat, top-down court in meters), so bounces and player positions are measured in real distances.
 - **Points.** Hits and bounces show up as sudden changes in the speed of the ball. Every call I make without thinking as a player had to become a precise rule, like telling a serve toss apart from the actual serve, calling a ball in or out with a small tolerance, and applying the two-serve rule step by step.
 - **Speed.** A 12-minute 4K video is about 1.5 GB, which is far too slow for one machine, so the app splits it into up to 10 pieces that run on cloud GPUs at the same time and merges the results before scoring.
-- **Advice.** My code finds the patterns that cost each player the most points and ranks them. Then **Claude Haiku** turns only those patterns into clear, encouraging practice advice in plain words, and it never sees the video.
+- **Advice.** My code finds the patterns that cost each player the most points and ranks them. Then **Claude Sonnet** (with Claude Haiku as a backup) turns only those patterns into clear, encouraging practice advice in plain words, and it never sees the video.
 
 ## Tech stack
 
 | Part | What it uses |
 |---|---|
 | Website | HTML, CSS and JavaScript (no framework), works on phone and computer |
+| iPhone app | Expo (React Native) with its own background uploads, in private testing |
 | Server | Python 3.12, FastAPI, hosted on [Modal](https://modal.com) |
 | Detection | YOLOv8 (my own ball model, standard model for players), ByteTrack for players, OpenCV |
 | Analysis | NumPy and pandas: court mapping, hit and bounce detection, scoring rules |
-| Advice | Claude Haiku (Anthropic API), given only the patterns my code found |
+| Advice | Claude Sonnet, Claude Haiku as backup (Anthropic API), given only the patterns my code found |
 | Uploads | Video sent in 16 MB pieces straight to cloud storage, so long videos keep going on weak Wi-Fi |
 
 ## Accuracy
@@ -106,13 +109,16 @@ To test the app, I labeled one full match by hand, point by point, and compared 
 
 - **Testing on more matches.** I want to label matches on different courts, with different players and lighting, so the point calls keep getting more reliable.
 - **Sharper calls at the far end.** A single pixel at the far baseline covers 5 to 10 centimeters, so I am working on making in and out calls there as exact as the near side.
-- **Opening it to everyone.** While the app is in testing it uses a passcode, and the example report is already open for anyone to see.
+- **New courts.** I am labeling reuse-allowed match videos from other courts online, so the ball model learns courts it has never seen.
+- **Doubles.** Court marking and team names for doubles are built; the point calls for doubles are still being tested.
+
+While the app is in testing, signing up uses a passcode. The example report is open for anyone to see.
 
 The tips focus on tactics and practice, so the app works alongside a coach and gives every lesson a head start.
 
 ## Privacy
 
-Since players are trusting the app with videos of themselves, I feel that protecting those videos matters as much as the analysis itself. Match videos are stored on the app's passcode-protected server, the AI that writes the tips only gets the numbers and never the video, and the **Delete report** button erases both the video and the report.
+Since players are trusting the app with videos of themselves, I feel that protecting those videos matters as much as the analysis itself. Each report opens only for the player, their teammates in it and their coach, and match video can only be watched after signing in as that player or coach. The AI that writes the tips only gets the numbers and never the video. Deleting a report erases its video too, and deleting an account removes the reports only it had. Repeated wrong passwords or codes pause further tries.
 
 ## What coaches told me
 
@@ -120,18 +126,20 @@ I showed the app to my coach, Adriana Ciarnuto, who has been teaching tennis for
 
 ## What's next
 
-1. **More accurate calls**, by testing on more matches, since every other feature depends on them.
-2. **What coaches asked for:** line calls accurate enough to settle in or out arguments, second serve percentage, and serve speed.
-3. **Progress across matches**, so a player can see which weaknesses are shrinking over a whole season, with the #1 fix turned into a simple focus for the week.
-4. **A better way to film.** The tripod that clamps onto the court fence takes time to set up and doesn't give the best view for stats like line calls.
-5. **Accounts and stronger privacy**, where each player signs in to see only their own reports and each video is deleted automatically once its report is ready.
+1. **More accurate calls**, by testing on more matches and courts, since every other feature depends on them.
+2. **A pilot with my school team** for the spring season, players and coach.
+3. **What coaches asked for** that isn't built yet: line calls accurate enough to settle in or out arguments, and serve speed.
+4. **A simpler way to film**, so any player or parent can set up a phone in a minute.
 
 ## Project layout
 
 ```
-modal_app.py            Web server, upload handling and the cloud pipeline (Modal)
-calibration_demo.html   Home page: new analysis, court marking, My reports
+modal_app.py            Web server, accounts, upload handling and the cloud pipeline (Modal)
+landing.html            Home page
+calibration_demo.html   New match: upload or record, court marking
 report.html             Player report
+app.html, account.html  Player dashboard, coach team page, sign-in and sign-up
+mobile/                 iPhone app (Expo)
 camera_test.html        Checks what a phone camera records in the browser
 web_assets/             Shared styles, header and footer, upload and Record match code, images
 Code/                   Pipeline modules (court, tracking, events, scoring, profile, advice)
