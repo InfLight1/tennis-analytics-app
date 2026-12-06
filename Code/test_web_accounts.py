@@ -154,4 +154,16 @@ if __name__ == "__main__":
     check(client.get("/api/team/names", headers={"x-session": solo}).json()["names"] == ["Mia Chen"], "solo name offered at court marking")
     check(form("/api/me/join-team", {"code": "NOPE00"}, **{"x-session": solo}).status_code == 400, "wrong team code refused")
     check(form("/api/me/join-team", {"code": code}, **{"x-session": solo}).status_code == 200, "solo player joins a team later")
+
+    # Security basics (Dec 5)
+    r = client.get("/api/me", headers={"x-session": solo})
+    check(r.headers.get("x-content-type-options") == "nosniff" and "max-age" in r.headers.get("strict-transport-security", "")
+          and r.headers.get("cache-control") == "no-store", "security headers on API answers")
+    check("frame-ancestors" in r.headers.get("content-security-policy", ""), "other sites can't frame the app")
+    check(client.get("/docs").status_code == 404 and client.get("/openapi.json").status_code == 404, "no public API docs")
+    codes = [form("/api/auth/signin", {"username": "mia", "password": "nope"}).status_code for _ in range(9)]
+    check(codes[:8] == [400] * 8 and codes[8] == 429, "a username is paused after 8 wrong passwords")
+    check(form("/api/auth/signin", {"username": "soloplayer", "password": "secret123"}).status_code == 200,
+          "other players on the same network can still sign in")
+    check(client.get("/api/me", headers={"x-session": solo}).status_code == 200, "signed-in players are never blocked")
     print("\nAll web account checks passed.")

@@ -1565,7 +1565,8 @@ def web_app():
     mods = _import_pipeline()
     calibration = mods["calibration"]
 
-    fastapi_app = FastAPI(title="Tennis Perf App -- calibration + processing demo")
+    # No auto API docs pages: they'd list every route to anyone.
+    fastapi_app = FastAPI(title="Tennis Perf App", docs_url=None, redoc_url=None, openapi_url=None)
 
     # Passcode on every /api/ route (protects GPU spend and players' data).
     # Pages and icons stay public: they hold no data and ask for the code.
@@ -1598,6 +1599,32 @@ def web_app():
     job_writes = ("/api/names/", "/api/job/")
     video_in_path = _re.compile(r"^/api/(?:watch|ball)/([^/]+)$")   # any code: fail closed
 
+    # Too many wrong passcodes, passwords or team codes -> wait (Code/login_guard.py).
+    import login_guard
+    user_guard = login_guard.LoginGuard(login_guard.USER_MAX_FAILS)
+    network_guard = login_guard.LoginGuard(login_guard.NETWORK_MAX_FAILS)
+
+    def _network(request):
+        return request.client.host if request.client else "?"
+
+    def _too_many(seconds):
+        return JSONResponse({"error": login_guard.wait_message(seconds)}, status_code=429,
+                            headers={"Retry-After": str(seconds)})
+
+    @fastapi_app.middleware("http")
+    async def security_headers(request, call_next):
+        response = await call_next(request)
+        h = response.headers
+        h.setdefault("Strict-Transport-Security", "max-age=31536000")
+        h.setdefault("X-Content-Type-Options", "nosniff")
+        h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        h.setdefault("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+        # Other sites can't put these pages in a frame (localhost: the iPhone app's web preview).
+        h.setdefault("Content-Security-Policy", "frame-ancestors 'self' http://localhost:*")
+        if request.url.path.startswith("/api/"):
+            h.setdefault("Cache-Control", "no-store")   # private match data stays out of shared caches
+        return response
+
     @fastapi_app.middleware("http")
     async def require_passcode(request, call_next):
         path = request.url.path
@@ -1607,7 +1634,13 @@ def web_app():
         is_public = (request.method == "GET" and path in public_api) or path in auth_public
         if path.startswith("/api/") and request.method != "OPTIONS" and not is_public:
             given = request.headers.get("x-passcode", "").strip().encode()
+            if given and not request.state.user:
+                wait = network_guard.wait_seconds(_network(request))
+                if wait:
+                    return _too_many(wait)
             request.state.full_access = bool(passcode and given and hmac.compare_digest(given, passcode))
+            if given and not request.state.full_access and not request.state.user:
+                network_guard.fail(_network(request))
             user = request.state.user
             m = job_in_path.match(path)
             job = m and (m.group(1) or m.group(2))
@@ -2352,20 +2385,33 @@ def web_app():
         return JSONResponse({"joined": True})
 
     @fastapi_app.post("/api/auth/join")
-    def auth_join(code: str = Form(...), username: str = Form(...), password: str = Form(...), name: str = Form("")):
+    def auth_join(request: Request, code: str = Form(...), username: str = Form(...), password: str = Form(...),
+                  name: str = Form("")):
+        net = _network(request)
+        wait = network_guard.wait_seconds(net)
+        if wait:
+            return _too_many(wait)
         try:
             user = accts.join_team(code, username, password, name)
         except accounts_mod.AccountError as e:
+            network_guard.fail(net)   # slows guessing team codes
             return _account_error(e)
         return _signed_in(user, accts.new_session(user["username"]))
 
     @fastapi_app.post("/api/auth/signin")
-    async def auth_signin(username: str = Form(...), password: str = Form(...)):
+    async def auth_signin(request: Request, username: str = Form(...), password: str = Form(...)):
+        net, who = _network(request), "user:" + username.strip().lower()
+        wait = max(user_guard.wait_seconds(who), network_guard.wait_seconds(net))
+        if wait:
+            return _too_many(wait)
         try:
             token = accts.sign_in(username, password)
         except accounts_mod.AccountError as e:
+            user_guard.fail(who)
+            network_guard.fail(net)
             await asyncio.sleep(0.5)
             return _account_error(e)
+        user_guard.clear(who)
         return _signed_in(accts.session_user(token), token)
 
     @fastapi_app.post("/api/me/push-token")
