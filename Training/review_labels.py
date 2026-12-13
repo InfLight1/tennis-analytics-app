@@ -1,0 +1,144 @@
+"""One-key review of hard auto-labels (far side, frames the model misses).
+
+Run:  .venv\\Scripts\\python.exe Training\\review_labels.py      then open http://localhost:8790
+Keys: Enter or Y = the circle is on a moving ball over our court (keep)
+      N = not a ball / wrong thing (drop)
+      click the ball = move the label there and keep it
+      Backspace = go back one
+Kept frames are written to Training/auto_labels/<vid>/reviewed/ (images + YOLO labels). Decisions are saved
+after every key in Training/auto_labels/<vid>/review/decisions.json, so you can stop and come back any time.
+"""
+import glob, json, os, shutil, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+ROOT = "Training/auto_labels"
+PORT = 8790
+W, H = 1920, 1080
+LOCK = threading.Lock()   # key presses can arrive together: one save at a time
+
+
+def items():
+    out = []
+    for rj in sorted(glob.glob(f"{ROOT}/*/review/review.json")):
+        vid = os.path.basename(os.path.dirname(os.path.dirname(rj)))
+        dec = load_dec(vid)
+        for it in json.load(open(rj)):
+            out.append({"vid": vid, **it, "decision": dec.get(it["name"])})
+    return out
+
+
+def load_dec(vid):
+    p = f"{ROOT}/{vid}/review/decisions.json"
+    return json.load(open(p)) if os.path.exists(p) else {}
+
+
+def save(vid, name, ok, box):
+    dec = load_dec(vid)
+    dec[name] = {"ok": ok, "box": box}
+    json.dump(dec, open(f"{ROOT}/{vid}/review/decisions.json", "w"), indent=0)
+    out = f"{ROOT}/{vid}/reviewed"
+    img, lbl = f"{out}/images/{name}.jpg", f"{out}/labels/{name}.txt"
+    if ok:
+        os.makedirs(f"{out}/images", exist_ok=True); os.makedirs(f"{out}/labels", exist_ok=True)
+        shutil.copy(f"{ROOT}/{vid}/review/images/{name}.jpg", img)
+        cx, cy, w, h = box
+        w, h = max(w, 8.0), max(h, 8.0)
+        open(lbl, "w").write(f"0 {cx / W:.6f} {cy / H:.6f} {w / W:.6f} {h / H:.6f}\n")
+    else:
+        for p in (img, lbl):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>Ball label review</title>
+<style>
+body{margin:0;background:#111;color:#eee;font:15px system-ui,sans-serif}
+#bar{display:flex;gap:18px;align-items:center;padding:8px 14px;background:#000}
+#bar b{color:#ffd400}
+#wrap{display:flex;gap:10px;padding:10px}
+#main{position:relative;flex:1}
+#main img{width:100%;display:block;cursor:crosshair}
+#ring{position:absolute;border:2px solid #ffd400;border-radius:50%;pointer-events:none}
+#zoom{width:420px;height:420px;image-rendering:pixelated;border:1px solid #555;background:#000}
+.k{display:inline-block;border:1px solid #777;border-radius:4px;padding:0 6px;margin:0 2px}
+#done{padding:40px;font-size:20px}
+</style></head><body>
+<div id="bar"><span id="count"></span><span id="info"></span>
+<span><span class="k">Enter</span>/<span class="k">Y</span> ball &nbsp; <span class="k">N</span> not a ball &nbsp; click = move &nbsp; <span class="k">Backspace</span> back</span></div>
+<div id="wrap"><div id="main"><img id="img"><div id="ring"></div></div>
+<div><canvas id="zoom" width="420" height="420"></canvas><div id="zinfo" style="padding:6px 0;color:#aaa">zoom 3x around the circle</div></div></div>
+<script>
+let list=[], i=0;
+const img=document.getElementById('img'), ring=document.getElementById('ring'), z=document.getElementById('zoom').getContext('2d');
+async function load(){ list=await (await fetch('/items')).json(); i=list.findIndex(x=>!x.decision); if(i<0)i=list.length; show(); }
+function show(){
+  const left=list.filter(x=>!x.decision).length;
+  document.getElementById('count').innerHTML=`<b>${list.length-left}</b> of ${list.length} done`;
+  if(i>=list.length){ document.getElementById('wrap').innerHTML='<div id="done">All done. You can close this tab.</div>'; return; }
+  const it=list[i];
+  document.getElementById('info').textContent=`${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
+  img.src=`/img/${it.vid}/${it.name}.jpg`;
+  img.decode().then(place).catch(()=>{ img.onload=place; });
+}
+function place(){
+  const it=list[i], s=img.clientWidth/1920, r=Math.max(Math.max(it.box[2],it.box[3])/2+10, 16/s);
+  ring.style.left=(it.box[0]*s-r*s)+'px'; ring.style.top=(it.box[1]*s-r*s)+'px';
+  ring.style.width=ring.style.height=(2*r*s)+'px';
+  z.imageSmoothingEnabled=false; z.fillRect(0,0,420,420);
+  z.drawImage(img,it.box[0]-70,it.box[1]-70,140,140,0,0,420,420);
+  z.strokeStyle='#ffd400'; z.lineWidth=2; z.beginPath(); z.arc(210,210,Math.max(it.box[2],it.box[3])*1.5+18,0,7); z.stroke();
+}
+function decide(ok,box){
+  const it=list[i]; box=box||it.box;
+  it.decision={ok,box}; it.box=box; i++; show();
+  fetch('/decide',{method:'POST',body:JSON.stringify({vid:it.vid,name:it.name,ok,box})})
+    .catch(()=>alert('Could not save: is review_labels.py still running?'));
+}
+img.addEventListener('click',e=>{ const s=1920/img.clientWidth, it=list[i];
+  decide(true,[e.offsetX*s,e.offsetY*s,it.box[2]||12,it.box[3]||12]); });
+document.addEventListener('keydown',e=>{
+  if(i>=list.length && e.key!=='Backspace')return;
+  if(e.key==='Enter'||e.key==='y'||e.key==='Y'){e.preventDefault();decide(true);}
+  else if(e.key==='n'||e.key==='N'){decide(false);}
+  else if(e.key==='Backspace'){e.preventDefault(); if(i>0){i--; show();}}
+});
+window.addEventListener('resize',()=>{ if(i<list.length) place(); });
+load();
+</script></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype):
+        self.send_response(code); self.send_header("Content-Type", ctype); self.end_headers(); self.wfile.write(body)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/":
+            return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+        if path == "/items":
+            return self._send(200, json.dumps(items()).encode(), "application/json")
+        if path.startswith("/img/"):
+            vid, name = path[5:].split("/", 1)
+            p = os.path.normpath(f"{ROOT}/{vid}/review/images/{os.path.basename(name)}")
+            if p.startswith(os.path.normpath(ROOT)) and os.path.exists(p):
+                return self._send(200, open(p, "rb").read(), "image/jpeg")
+        self._send(404, b"not found", "text/plain")
+
+    def do_POST(self):
+        if urlparse(self.path).path != "/decide":
+            return self._send(404, b"", "text/plain")
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if not os.path.isdir(f"{ROOT}/{os.path.basename(d['vid'])}/review"):
+            return self._send(400, b"", "text/plain")
+        with LOCK:
+            save(os.path.basename(d["vid"]), os.path.basename(d["name"]), bool(d["ok"]), [float(v) for v in d["box"]])
+        self._send(200, b"ok", "text/plain")
+
+
+if __name__ == "__main__":
+    print(f"Review page: http://localhost:{PORT}  (Ctrl+C to stop)")
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
