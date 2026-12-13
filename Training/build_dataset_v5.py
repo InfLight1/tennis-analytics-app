@@ -29,7 +29,7 @@ CROP_SHARE = 0.5       # far-court close-ups: at most half the far frames kept (
 DAY = {"hjDXclS8FCo", "oKb5BrB7vNg", "lUI09mQGEdA", "-U3hxOdgGVk", "5lNqTW9qFqs"}
 EVENING = {"XD7pOGqj5AI"}
 NIGHT = {"mqlqrA7Vk7Q", "FHKh3CLIxMA"}
-DUSK = {"uyj3iAuMBCU"}   # starts in low sun, ends under lights: split by how bright the sky is
+DUSK = {"uyj3iAuMBCU", "s-hWMPjn2mc"}   # starts in low sun, ends under lights: split by how bright the sky is
 TEST = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
 
 
