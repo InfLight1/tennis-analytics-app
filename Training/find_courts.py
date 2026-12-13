@@ -21,7 +21,7 @@ def main():
     courts = json.load(open(OUT)) if os.path.exists(OUT) else {}
     os.makedirs(os.path.join(al.CACHE, "courts"), exist_ok=True)
     for vid in vids:
-        cap = cv2.VideoCapture(glob.glob(f"Training/online_videos/{vid}*.mp4")[0])
+        cap = cv2.VideoCapture((glob.glob(f"Training/online_videos/{vid}*.mp4") + glob.glob(f"Training/exam_videos/{vid}*.mp4"))[0])
         n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         best = None
         for k in range(1, 12):

@@ -7,6 +7,9 @@ whole frame, ball model on the far court zoomed in, motion blobs), then labels e
 Balanced: far-side and model-missed frames are kept; easy near-side frames are capped.
 
 Usage: python Training/auto_label_run.py <video_id> [--clips 120]
+       python Training/auto_label_run.py <video_id> --near-only --seed 1
+         -> only sure near-side frames the model already finds, into <vid>/sure_near/ (no zoom pass, ~3x faster).
+            v4 lost near-side balls because the balancing above left too few of them in.
 Never run on the 3 test videos or exam matches (refuses).
 """
 import argparse, glob, json, math, os, random, sys, time
@@ -30,11 +33,11 @@ def half_of(H, x, y):
     return "far" if p[2] <= 0 or p[0] / p[2] > 1188.5 else "near"
 
 
-def detect_clip(cap, start, end, vid, H, model, fw, fh):
+def detect_clip(cap, start, end, vid, H, model, fw, fh, zoom=True):
     """Candidates for frames start..end: {frame: {"y": full-frame model, "z": zoomed far court, "m": motion}},
     plus the 1920x1080 picture of every frame."""
     up = 2.0 if fw < 3000 else 1.0
-    bx = al.far_box(H, fw, fh, up) if H is not None else None
+    bx = al.far_box(H, fw, fh, up) if H is not None and zoom else None
     cap.set(cv2.CAP_PROP_POS_FRAMES, start)
     frames, greys, crops = {}, [], []
     for j in range(start, end + 1):
@@ -83,6 +86,7 @@ def write(folder, name, img, box):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("vid"); ap.add_argument("--clips", type=int, default=120); ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--near-only", action="store_true")
     a = ap.parse_args()
     if a.vid in NEVER:
         sys.exit(f"{a.vid} is a test video: never auto-label it for training")
@@ -106,7 +110,7 @@ def main():
     t0 = time.time()
     for ci, cc in enumerate(centres):
         clip_found = []
-        cand, frames = detect_clip(cap, cc - 2 * L - 1, cc + 2 * L + 1, a.vid, H, model, fw, fh)
+        cand, frames = detect_clip(cap, cc - 2 * L - 1, cc + 2 * L + 1, a.vid, H, model, fw, fh, zoom=not a.near_only)
         for fn in range(cc - L, cc + L + 1, stride):
             dets = {str(j - fn): cand[j]["y"] for j in range(fn - L, fn + L + 1) if j in cand}
             extra = {str(j - fn): {"m": cand[j]["m"], **({"z": cand[j]["z"]} if abs(j - fn) <= k else {})}
@@ -123,6 +127,12 @@ def main():
             clip_found.append(("sure" if sure else "review", hard, f"{a.vid}_f{fn:06d}", frames[fn], box,
                           {"side": side, "model_found": model_found, "fill": bool(r.get("fill_sure")),
                            "travel": r.get("travel", 0)}))
+        if a.near_only:
+            got = [f for f in clip_found if f[0] == "sure" and not f[1]]
+            found += [got[i * len(got) // 3] for i in range(3)] if len(got) > 3 else got
+            if (ci + 1) % 10 == 0:
+                print(f"  clip {ci + 1}/{len(centres)}: {len(found)} near balls so far, {time.time() - t0:.0f} s", flush=True)
+            continue
         for kind in ("sure", "review"):
             got = [f for f in clip_found if f[0] == kind and (kind == "sure" or f[1])]
             hard_first = sorted(got, key=lambda f: not f[1])   # hard ones first
@@ -131,6 +141,11 @@ def main():
             found += pick
         if (ci + 1) % 10 == 0:
             print(f"  clip {ci + 1}/{len(centres)}: {len(found)} balls so far, {time.time() - t0:.0f} s", flush=True)
+    if a.near_only:
+        for f in found:
+            write(f"{root}/sure_near", f[2], f[3], f[4])
+        print(f"{a.vid}: {len(found)} near-side sure labels -> {root}/sure_near")
+        return
     # balance: keep every hard frame; cap easy sure frames; easy unsure frames are not worth a person's time
     hard_n = sum(1 for f in found if f[1])
     easy = [f for f in found if not f[1] and f[0] == "sure"]

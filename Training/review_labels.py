@@ -1,6 +1,8 @@
 """One-key review of hard auto-labels (far side, frames the model misses).
 
 Run:  .venv\\Scripts\\python.exe Training\\review_labels.py      then open http://localhost:8790
+      add --exam for the exam answer key (Training/exam_labels, port 8791): no suggested circle, click the ball
+      or press N
 Keys: Enter or Y = the circle is on a moving ball over our court (keep)
       N = not a ball / wrong thing (drop)
       click the ball = move the label there and keep it
@@ -8,12 +10,13 @@ Keys: Enter or Y = the circle is on a moving ball over our court (keep)
 Kept frames are written to Training/auto_labels/<vid>/reviewed/ (images + YOLO labels). Decisions are saved
 after every key in Training/auto_labels/<vid>/review/decisions.json, so you can stop and come back any time.
 """
-import glob, json, os, shutil, threading
+import glob, json, os, shutil, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-ROOT = "Training/auto_labels"
-PORT = 8790
+EXAM = "--exam" in sys.argv
+ROOT = "Training/exam_labels" if EXAM else "Training/auto_labels"
+PORT = 8791 if EXAM else 8790
 W, H = 1920, 1080
 LOCK = threading.Lock()   # key presses can arrive together: one save at a time
 
@@ -77,12 +80,16 @@ function show(){
   document.getElementById('count').innerHTML=`<b>${list.length-left}</b> of ${list.length} done`;
   if(i>=list.length){ document.getElementById('wrap').innerHTML='<div id="done">All done. You can close this tab.</div>'; return; }
   const it=list[i];
-  document.getElementById('info').textContent=`${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
+  document.getElementById('info').textContent= it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)` :
+    `${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
   img.src=`/img/${it.vid}/${it.name}.jpg`;
   img.decode().then(place).catch(()=>{ img.onload=place; });
 }
 function place(){
-  const it=list[i], s=img.clientWidth/1920, r=Math.max(Math.max(it.box[2],it.box[3])/2+10, 16/s);
+  const it=list[i], s=img.clientWidth/1920;
+  if(!it.box){ ring.style.display='none'; z.drawImage(img,0,0,1920,1080,0,105,420,236); return; }
+  ring.style.display='block';
+  const r=Math.max(Math.max(it.box[2],it.box[3])/2+10, 16/s);
   ring.style.left=(it.box[0]*s-r*s)+'px'; ring.style.top=(it.box[1]*s-r*s)+'px';
   ring.style.width=ring.style.height=(2*r*s)+'px';
   z.imageSmoothingEnabled=false; z.fillRect(0,0,420,420);
@@ -91,18 +98,22 @@ function place(){
 }
 function decide(ok,box){
   const it=list[i]; box=box||it.box;
+  if(ok && !box) return;   // exam: no suggestion, click the ball
   it.decision={ok,box}; it.box=box; i++; show();
   fetch('/decide',{method:'POST',body:JSON.stringify({vid:it.vid,name:it.name,ok,box})})
     .catch(()=>alert('Could not save: is review_labels.py still running?'));
 }
 img.addEventListener('click',e=>{ const s=1920/img.clientWidth, it=list[i];
-  decide(true,[e.offsetX*s,e.offsetY*s,it.box[2]||12,it.box[3]||12]); });
+  decide(true,[e.offsetX*s,e.offsetY*s,(it.box&&it.box[2])||12,(it.box&&it.box[3])||12]); });
 document.addEventListener('keydown',e=>{
   if(i>=list.length && e.key!=='Backspace')return;
   if(e.key==='Enter'||e.key==='y'||e.key==='Y'){e.preventDefault();decide(true);}
   else if(e.key==='n'||e.key==='N'){decide(false);}
   else if(e.key==='Backspace'){e.preventDefault(); if(i>0){i--; show();}}
 });
+img.addEventListener('mousemove',e=>{ const it=list[i]; if(!it||it.box)return; const s=1920/img.clientWidth;
+  const x=e.offsetX*s, y=e.offsetY*s; z.imageSmoothingEnabled=false; z.fillRect(0,0,420,420);
+  z.drawImage(img,x-70,y-70,140,140,0,0,420,420); z.strokeStyle='#ffd400'; z.strokeRect(195,195,30,30); });
 window.addEventListener('resize',()=>{ if(i<list.length) place(); });
 load();
 </script></body></html>"""
@@ -135,7 +146,7 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isdir(f"{ROOT}/{os.path.basename(d['vid'])}/review"):
             return self._send(400, b"", "text/plain")
         with LOCK:
-            save(os.path.basename(d["vid"]), os.path.basename(d["name"]), bool(d["ok"]), [float(v) for v in d["box"]])
+            save(os.path.basename(d["vid"]), os.path.basename(d["name"]), bool(d["ok"]), [float(v) for v in d["box"]] if d.get("box") else None)
         self._send(200, b"ok", "text/plain")
 
 
