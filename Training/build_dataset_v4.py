@@ -14,7 +14,8 @@ TEST = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
 
 def copy(img, split, name=None):
     name = name or os.path.basename(img)
-    lbl = img.replace(os.sep + "images" + os.sep, os.sep + "labels" + os.sep).replace("/images/", "/labels/").rsplit(".", 1)[0] + ".txt"
+    img = os.path.normpath(img)
+    lbl = os.path.join(os.path.dirname(os.path.dirname(img)), "labels", os.path.basename(img).rsplit(".", 1)[0] + ".txt")
     shutil.copy(img, f"{OUT}/{split}/images/{name}")
     dst = f"{OUT}/{split}/labels/{name.rsplit('.', 1)[0]}.txt"
     if os.path.exists(lbl):
@@ -47,6 +48,11 @@ def main():
     with open(f"{OUT}/data.yaml", "w") as f:
         f.write(f"path: {os.path.abspath(OUT)}\ntrain: train/images\nval: valid/images\nnc: 1\nnames: ['Tennis-Ball']\n")
     print(n); print("auto frames per video:", per_video)
+    for split in ("train", "valid"):   # guard: a path slip once left every label empty
+        files = glob.glob(f"{OUT}/{split}/labels/*.txt")
+        boxed = sum(1 for f in files if os.path.getsize(f) > 0)
+        print(f"{split}: {boxed} of {len(files)} pictures have a ball box")
+        assert boxed > 0.5 * len(files), "labels missing: check the label paths"
 
 
 if __name__ == "__main__":
