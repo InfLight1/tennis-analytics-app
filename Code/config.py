@@ -150,6 +150,11 @@ BALL_TRAIN_IMGSZ = 1280
 def ball_inference_imgsz(frame_width):
     size = frame_width * BALL_TRAIN_IMGSZ / BALL_TRAIN_FRAME_WIDTH
     return max(INFERENCE_IMGSZ, int(round(size / 32)) * 32)
+# Far-court zoom: a second ball-model pass over the far half of the court, cut out at full detail, so the
+# small far ball is seen ~2x bigger (the v5 model trains on such close-ups). Off until the old-vs-new
+# test and the points check show it helps (Training/compare_models.py --zoom, points_check.sh).
+BALL_FAR_ZOOM = False
+BALL_FAR_ZOOM_IMGSZ = 1280
 BALL_LINK_CONF_MIN = 0.15            # model detections below this are ignored; static clutter is removed separately
 BALL_LINK_STATIC_WINDOW = 10         # frames either side to look for a repeat at the same spot
 BALL_LINK_STATIC_RADIUS_PX = 6       # "same spot"

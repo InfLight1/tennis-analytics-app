@@ -183,6 +183,42 @@ def get_stitch_min_fragment_movement(pixel_y, frame_height):
     )
 
 
+def far_court_box(matrix, frame_w, frame_h):
+    """Frame-pixel box (x0, y0, x1, y1) around the far half of the court: net to 6 m behind the far
+    baseline, 3 m outside the doubles lines, plus room above for high balls. matrix = the job's
+    image -> court perspective matrix (court cm, see calibration.py). None if the box is too small."""
+    hc = np.linalg.inv(np.asarray(matrix, dtype=float))
+    pts = np.array([[x, y, 1.0] for x in (1188.5, 2977.0) for y in (-437.0, 1260.0)]) @ hc.T
+    if not ((pts[:, 2] > 0).all() or (pts[:, 2] < 0).all()):   # a corner behind the camera
+        return None
+    pts = pts[:, :2] / pts[:, 2:]
+    x0, x1 = pts[:, 0].min(), pts[:, 0].max()
+    y0, y1 = pts[:, 1].min(), pts[:, 1].max()
+    y0 -= 0.8 * (y1 - y0) + 40 * frame_w / 1920
+    x0, x1 = max(int(x0), 0), min(int(x1), frame_w)
+    y0, y1 = max(int(y0), 0), min(int(y1), frame_h)
+    if x1 - x0 < 64 or y1 - y0 < 64:
+        return None
+    return x0, y0, x1, y1
+
+
+def far_zoom_boxes(ball_model, frame, box, full_boxes, conf, precision):
+    """Ball boxes from the far-court zoom pass, in frame pixels, skipping ones the whole-frame pass
+    already has (within ~6 px at 1080p)."""
+    x0, y0, x1, y1 = box
+    r = ball_model(frame[y0:y1, x0:x1], conf=conf, imgsz=config.BALL_FAR_ZOOM_IMGSZ,
+                   verbose=False, **precision)[0]
+    near = 6 * frame.shape[1] / 1920
+    out = []
+    for (a, b, c, d), cf in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
+        a, b, c, d = a + x0, b + y0, c + x0, d + y0
+        cx, cy = (a + c) / 2, (b + d) / 2
+        if any(abs(cx - (fa + fc) / 2) < near and abs(cy - (fb + fd) / 2) < near for fa, fb, fc, fd in full_boxes):
+            continue
+        out.append(((a, b, c, d), float(cf)))
+    return out
+
+
 def fp16_kwargs(enabled):
     """FP16 inference kwargs for whichever ultralytics is installed: newer
     versions replaced `half=True` with `quantize=16` and log a deprecation
@@ -232,6 +268,7 @@ def detect_chunk(
     end_frame,
     player_track_id_offset=0,
     half=None,
+    matrix=None,
 ):
     """
     Raw detection for frames [start_frame, end_frame) only -- one unit of
@@ -253,6 +290,9 @@ def detect_chunk(
 
     half: FP16 ball inference. Default = on when CUDA is available (measured
     2026-09-27: 1.4x faster at imgsz 2560, typed F1 within one event).
+
+    matrix: the job's image -> court matrix; with config.BALL_FAR_ZOOM on, the far court is looked at
+    a second time, cut out at full detail (far_zoom_boxes).
     """
     import torch
     if half is None:
@@ -268,8 +308,10 @@ def detect_chunk(
     )
 
     cap = cv2.VideoCapture(str(video_path))
-    ball_imgsz = config.ball_inference_imgsz(int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)))
+    frame_w, frame_h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    ball_imgsz = config.ball_inference_imgsz(frame_w)
     precision = fp16_kwargs(half)
+    zoom_box = far_court_box(matrix, frame_w, frame_h) if config.BALL_FAR_ZOOM and matrix is not None else None
     cap = _open_at_frame(video_path, cap, start_frame)
 
     ball_candidates, player_rows = [], []
@@ -280,7 +322,11 @@ def detect_chunk(
             break
         r = ball_model(frame, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
                        verbose=False, **precision)[0]
-        for (x1, y1, x2, y2), conf in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
+        found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
+        if zoom_box:
+            found += far_zoom_boxes(ball_model, frame, zoom_box, [b for b, _ in found],
+                                    config.BALL_LINK_CONF_MIN, precision)
+        for (x1, y1, x2, y2), conf in found:
             ball_candidates.append({
                 "frame": frame_num, "track_id": -1,
                 "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,

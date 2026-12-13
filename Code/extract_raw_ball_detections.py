@@ -34,6 +34,7 @@ def main():
     ap.add_argument("--coord-scale", type=float, default=1.0,
                     help="multiply output coordinates (e.g. 2.0 to map a 1080p transcode back to 4K pixel space)")
     ap.add_argument("--half", action="store_true", help="FP16 inference (GPU only)")
+    ap.add_argument("--far-zoom-matrix", help="image->court matrix (.npy): also run the far-court zoom pass")
     a = ap.parse_args()
     k = a.coord_scale
 
@@ -53,6 +54,12 @@ def main():
         pw.writerow(["frame", "type", "track_id", "pixel_x", "pixel_y", "x1", "y1", "x2", "y2", "confidence"])
 
     cap = cv2.VideoCapture(a.video)
+    zoom_box = None
+    if a.far_zoom_matrix:
+        import numpy as np
+        zoom_box = detection.far_court_box(np.load(a.far_zoom_matrix), int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                                           int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        print("far-zoom box:", zoom_box)
     t0 = time.time()
     with open(a.out_csv, "w", newline="") as f:
         w = csv.writer(f)
@@ -63,7 +70,11 @@ def main():
             if not ok:
                 break
             r = model(frame, conf=a.conf, imgsz=a.imgsz, verbose=False, **detection.fp16_kwargs(a.half))[0]
-            for (x1, y1, x2, y2), c in zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()):
+            found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
+            if zoom_box:
+                found += detection.far_zoom_boxes(model, frame, zoom_box, [b for b, _ in found], a.conf,
+                                                  detection.fp16_kwargs(a.half))
+            for (x1, y1, x2, y2), c in found:
                 x1, y1, x2, y2 = x1 * k, y1 * k, x2 * k, y2 * k
                 w.writerow([fn, (x1 + x2) / 2, (y1 + y2) / 2, x1, y1, x2, y2, c])
             if player_model is not None:

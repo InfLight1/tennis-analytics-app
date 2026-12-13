@@ -608,9 +608,14 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
 
     p = _job_paths(job_id)
     t0 = time.time()
+    matrix = None
+    if os.path.exists(p["matrix_path"]):   # used only when config.BALL_FAR_ZOOM is on
+        import numpy as np
+        matrix = np.load(p["matrix_path"])
     balls, players = detection.detect_chunk(
         p["video_path"], f"{MODELS_DIR}/{ball_model_name}", f"{MODELS_DIR}/{player_model_name}",
         start_frame, end_frame, player_track_id_offset=chunk_idx * PLAYER_ID_OFFSET_PER_CHUNK,
+        matrix=matrix,
     )
     seconds = time.time() - t0
     if write_output:
