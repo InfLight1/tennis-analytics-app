@@ -32,6 +32,7 @@ V_MIN = 1.5                # slower than this = still ball, light, post, ball ca
 V_MAX = 110.0              # faster serve than any real one
 MIN_SUPPORT = 4            # frames on the path (of 2K+1) for a BALL label
 SURE_EMPTY_CONF = 0.15     # EMPTY only if nothing at frame 0 is at least this sure
+MAX_PER_FRAME = 12         # strongest candidates per frame kept for path matching (busy courts: shadows, leaves)
 SIDE_MARGIN = 300          # cm beyond the doubles sidelines still counted as this court (next court is ~370+ away)
 NEAR_MARGIN = 300          # cm behind the near baseline
 
@@ -317,6 +318,7 @@ def link(dets, fps, H=None):
     if H is not None:
         Hinv = np.linalg.inv(np.asarray(H))
         dets = {t: [d for d in ds if on_court(d[0], d[1], Hinv)] for t, ds in dets.items()}
+    dets = {t: sorted(ds, key=lambda d: -d[4])[:MAX_PER_FRAME] for t, ds in dets.items()}
     s = 60.0 / fps                                  # pixels per frame grow at lower fps
     v_min, v_max = V_MIN * s, V_MAX * s
     pts = [(int(t), d) for t, ds in dets.items() for d in ds]

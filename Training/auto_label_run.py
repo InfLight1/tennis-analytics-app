@@ -9,7 +9,7 @@ Balanced: far-side and model-missed frames are kept; easy near-side frames are c
 Usage: python Training/auto_label_run.py <video_id> [--clips 120]
 Never run on the 3 test videos or exam matches (refuses).
 """
-import argparse, glob, json, math, os, random, sys
+import argparse, glob, json, math, os, random, sys, time
 
 import cv2
 import numpy as np
@@ -103,6 +103,7 @@ def main():
     centres = [x for x in centres if 2 * L < x < n - 2 * L - 2]
     root = f"{OUT}/{a.vid}"
     found = []   # (kind, hard, name, img, box, info)
+    t0 = time.time()
     for ci, cc in enumerate(centres):
         clip_found = []
         cand, frames = detect_clip(cap, cc - 2 * L - 1, cc + 2 * L + 1, a.vid, H, model, fw, fh)
@@ -129,7 +130,7 @@ def main():
                 [hard_first[i * len(hard_first) // PER_CLIP[kind]] for i in range(PER_CLIP[kind])]
             found += pick
         if (ci + 1) % 10 == 0:
-            print(f"  clip {ci + 1}/{len(centres)}: {len(found)} balls so far", flush=True)
+            print(f"  clip {ci + 1}/{len(centres)}: {len(found)} balls so far, {time.time() - t0:.0f} s", flush=True)
     # balance: keep every hard frame; cap easy sure frames; easy unsure frames are not worth a person's time
     hard_n = sum(1 for f in found if f[1])
     easy = [f for f in found if not f[1] and f[0] == "sure"]
