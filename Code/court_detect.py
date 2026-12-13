@@ -60,6 +60,7 @@ POINTS = {   # the 7 calibration points (calibration.EXTENDED_POINT_LABELS)
 }
 
 WORK_W = 1280   # detection runs on a copy this wide
+REFINE_TOP = 4  # distinct best guesses refined before picking
 
 
 def _samples(step=20.0):
@@ -169,16 +170,17 @@ def _plausible(H, w, h):
 CORNERS = np.array([[0, 0], [0, COURT_H], [COURT_W, COURT_H], [COURT_W, 0]], np.float32)
 
 
-def _refine(H, hit, w, h):
+def _refine(H, hit, w, h, movable=range(8)):
     """Nudge the four court corners in the picture, a few pixels at a time, keeping each
-    nudge that puts more of the painted court on white (finer mask than the search)."""
+    nudge that puts more of the painted court on white (finer mask than the search).
+    movable: which corner coordinates may move (0-3 = the two near corners)."""
     img = _project(H, CORNERS.astype(float)).astype(np.float32)
     best = _score(H, hit, w, h)[0]
     for step in (6, 3, 2, 1, 0.5):
         improved = True
         while improved:
             improved = False
-            for k in range(8):
+            for k in movable:
                 for d in (step, -step):
                     trial = img.copy()
                     trial[k // 2, k % 2] += d
@@ -199,7 +201,7 @@ def detect_court(frame_bgr):
     white = white_line_mask(img)
     hit = cv2.dilate(white, np.ones((5, 5), np.uint8))
     across, along = find_lines(white)
-    best = (-1e9, None)
+    cands = []   # (score, H) of every plausible guess
     model_across = list(itertools.combinations(range(4), 2))
     model_along = list(itertools.combinations(range(4), 2))
     for a1, a2 in itertools.combinations(across, 2):
@@ -222,12 +224,27 @@ def detect_court(frame_bgr):
                     if not _plausible(H, w, h):
                         continue
                     sc, _ = _score(H, hit, w, h)
-                    if sc > best[0]:
-                        best = (sc, H)
-    if best[1] is None:
+                    cands.append((sc, H))
+    if not cands:
         return {"ok": False, "score": 0.0, "points": None, "H": None}
     fine = cv2.dilate(white, np.ones((3, 3), np.uint8))
-    H = _refine(best[1], fine, w, h)
+    # Refine the few best distinct guesses, not just the top one: lines of a second court painted inside
+    # (kids' / pickleball lines) can give a wrong guess the top raw score that refining doesn't fix.
+    cands.sort(key=lambda t: -t[0])
+    tops = []
+    for sc, Hc in cands:
+        near = _project(Hc, CORNERS.astype(float))
+        if all(np.abs(near - _project(Ht, CORNERS.astype(float))).max() > 15 for Ht in tops):
+            tops.append(Hc)
+        if len(tops) == REFINE_TOP:
+            break
+    H = max((_refine(Hc, fine, w, h) for Hc in tops), key=lambda Hr: _score(Hr, fine, w, h)[0])
+    # On courts with a second set of lines (kids' / pickleball) refining can walk the small far corners onto
+    # them (Dec 13, exam day court b0zYvD-8PjY). If an unrefined guess clearly beats that, keep its far
+    # corners and refine only the near ones.
+    raw = max(tops, key=lambda Hc: _score(Hc, hit, w, h)[0])
+    if _score(raw, hit, w, h)[0] > 1.01 * _score(H, hit, w, h)[0]:
+        H = _refine(raw, fine, w, h, movable=range(4))
     _, frac = _score(H, hit, w, h)
     S = np.diag([1 / s, 1 / s, 1.0])                 # back to full-size pixels
     H_full = S @ H
