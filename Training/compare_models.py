@@ -2,6 +2,8 @@
 
 Usage: python Training/compare_models.py <old.pt> <new.pt> [--zoom]
   --zoom: the new model also looks at the far court cut out (the close-ups v5 trains on), boxes merged
+  --split: like --hybrid, but inside the far-court cut-out only the NEW model's boxes count
+  --hybrid: the "new" column is the OLD model on the full frame plus the NEW model on the far-court cut-out
   --exam: score on the final exam matches instead (Rudra's answers from review_labels.py --exam), per light;
           whole frame only (their courts aren't marked)
 Per frame, as the app sees it (whole 1920x1080 frame, imgsz 1280):
@@ -46,9 +48,10 @@ def video_of(vid):
     return (glob.glob(f"Training/online_videos/{vid}*.mp4") + glob.glob(f"Training/exam_videos/{vid}*.mp4"))[0]
 
 
-def score(model_path, truth, zoom=False):
+def score(model_path, truth, zoom=False, zoom_path=None, split=False):
     from ultralytics import YOLO
     m = YOLO(model_path)
+    zm = YOLO(zoom_path) if zoom_path else m
     st = collections.defaultdict(collections.Counter)
     caps = {}
     for (vid, fn), t in sorted(truth.items()):
@@ -64,7 +67,10 @@ def score(model_path, truth, zoom=False):
         boxes = [(b[0], b[1], c) for b, c in zip(r.boxes.xywh.cpu().numpy().tolist(), r.boxes.conf.cpu().numpy().tolist())]
         if zoom:
             if COURTS.get(vid, {}).get("score", 0) >= 0.85:
-                boxes += far_boxes(m, fr, COURTS[vid]["H"])
+                if split:
+                    x0, y0, x1, y1 = al.far_box(COURTS[vid]["H"], al.W, al.H, 1)
+                    boxes = [b for b in boxes if not (x0 <= b[0] <= x1 and y0 <= b[1] <= y1)]
+                boxes += far_boxes(zm, fr, COURTS[vid]["H"])
         exam = vid in EXAM_LIGHT
         light = EXAM_LIGHT[vid] if exam else ("night" if vid.startswith("VmA") else "day")
         if t:
@@ -85,8 +91,11 @@ def main():
     if not truth:
         sys.exit("no answers yet")
     zoom = "--zoom" in sys.argv
-    res = {p: score(p, truth, zoom=zoom and i == 1) for i, p in enumerate(sys.argv[1:3])}
     old, new = sys.argv[1:3]
+    if "--hybrid" in sys.argv or "--split" in sys.argv:
+        res = {old: score(old, truth), new: score(old, truth, zoom=True, zoom_path=new, split="--split" in sys.argv)}
+    else:
+        res = {p: score(p, truth, zoom=zoom and i == 1) for i, p in enumerate((old, new))}
     print("balls: top box right / any box right / all;  no ball: frames with a box")
     print(f"{'group':16} {'old':>16} {'new':>16}")
     for g in sorted(set(res[old]) | set(res[new])):

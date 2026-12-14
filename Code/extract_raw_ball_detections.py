@@ -35,6 +35,9 @@ def main():
                     help="multiply output coordinates (e.g. 2.0 to map a 1080p transcode back to 4K pixel space)")
     ap.add_argument("--half", action="store_true", help="FP16 inference (GPU only)")
     ap.add_argument("--far-zoom-matrix", help="image->court matrix (.npy): also run the far-court zoom pass")
+    ap.add_argument("--far-zoom-model", help="ball model for the zoom pass (default: the main ball model)")
+    ap.add_argument("--far-split", action="store_true",
+                    help="inside the far-court box keep only the zoom pass's boxes")
     a = ap.parse_args()
     k = a.coord_scale
 
@@ -60,6 +63,7 @@ def main():
         zoom_box = detection.far_court_box(np.load(a.far_zoom_matrix), int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
                                            int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
         print("far-zoom box:", zoom_box)
+    zoom_model = YOLO(a.far_zoom_model) if a.far_zoom_model else model
     t0 = time.time()
     with open(a.out_csv, "w", newline="") as f:
         w = csv.writer(f)
@@ -72,7 +76,11 @@ def main():
             r = model(frame, conf=a.conf, imgsz=a.imgsz, verbose=False, **detection.fp16_kwargs(a.half))[0]
             found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
             if zoom_box:
-                found += detection.far_zoom_boxes(model, frame, zoom_box, [b for b, _ in found], a.conf,
+                if a.far_split:
+                    zx0, zy0, zx1, zy1 = zoom_box
+                    found = [(b, c) for b, c in found
+                             if not (zx0 <= (b[0] + b[2]) / 2 <= zx1 and zy0 <= (b[1] + b[3]) / 2 <= zy1)]
+                found += detection.far_zoom_boxes(zoom_model, frame, zoom_box, [b for b, _ in found], a.conf,
                                                   detection.fp16_kwargs(a.half))
             for (x1, y1, x2, y2), c in found:
                 x1, y1, x2, y2 = x1 * k, y1 * k, x2 * k, y2 * k

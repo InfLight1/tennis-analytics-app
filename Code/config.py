@@ -155,6 +155,9 @@ def ball_inference_imgsz(frame_width):
 # test and the points check show it helps (Training/compare_models.py --zoom, points_check.sh).
 BALL_FAR_ZOOM = False
 BALL_FAR_ZOOM_IMGSZ = 1280
+# Optional second ball model trained on far-court close-ups. When set (and BALL_FAR_ZOOM is on), it alone
+# covers the far-court box; the main model keeps the rest of the frame (main model is better on near balls).
+BALL_FAR_MODEL_PATH = None
 BALL_LINK_CONF_MIN = 0.15            # model detections below this are ignored; static clutter is removed separately
 BALL_LINK_STATIC_WINDOW = 10         # frames either side to look for a repeat at the same spot
 BALL_LINK_STATIC_RADIUS_PX = 6       # "same spot"

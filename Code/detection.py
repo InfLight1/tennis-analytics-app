@@ -202,6 +202,11 @@ def far_court_box(matrix, frame_w, frame_h):
     return x0, y0, x1, y1
 
 
+def in_box(x, y, box):
+    x0, y0, x1, y1 = box
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
 def far_zoom_boxes(ball_model, frame, box, full_boxes, conf, precision):
     """Ball boxes from the far-court zoom pass, in frame pixels, skipping ones the whole-frame pass
     already has (within ~6 px at 1080p)."""
@@ -299,6 +304,7 @@ def detect_chunk(
         half = torch.cuda.is_available()
 
     ball_model = YOLO(str(ball_model_path))
+    far_model = YOLO(str(config.BALL_FAR_MODEL_PATH)) if config.BALL_FAR_MODEL_PATH else None
     player_model = YOLO(str(player_model_path))
     player_tracker = sv.ByteTrack(
         track_activation_threshold=config.TRACKER_ACTIVATION_THRESHOLD,
@@ -324,7 +330,9 @@ def detect_chunk(
                        verbose=False, **precision)[0]
         found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
         if zoom_box:
-            found += far_zoom_boxes(ball_model, frame, zoom_box, [b for b, _ in found],
+            if far_model is not None:
+                found = [(b, c) for b, c in found if not in_box((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, zoom_box)]
+            found += far_zoom_boxes(far_model or ball_model, frame, zoom_box, [b for b, _ in found],
                                     config.BALL_LINK_CONF_MIN, precision)
         for (x1, y1, x2, y2), conf in found:
             ball_candidates.append({
