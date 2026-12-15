@@ -34,11 +34,14 @@ EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "ni
 
 
 def load_exam():
-    """{(vid, frame): [boxes]} from the exam answer key; frames not answered yet are left out."""
+    """{(vid, frame): [boxes]} from the exam answer key; frames not answered yet, or skipped by Rudra
+    (S: an edit on the frame, e.g. a person or comments), are left out."""
     out = {}
     for d in glob.glob("Training/exam_labels/*/review/decisions.json"):
         vid = d.replace("\\", "/").split("/")[-3]
         for name, a in json.load(open(d)).items():
+            if a.get("skip"):
+                continue
             fn = int(name.rsplit("_f", 1)[1])
             out[(vid, fn)] = [tuple(a["box"])] if a["ok"] else []
     return out

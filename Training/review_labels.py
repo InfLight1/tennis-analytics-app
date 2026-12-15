@@ -3,10 +3,10 @@
 Run:  .venv\\Scripts\\python.exe Training\\review_labels.py      then open http://localhost:8790
       add --exam for the exam answer key (Training/exam_labels, port 8791): no suggested circle, click the ball
       or press N
-Keys: Enter or Y = the circle is on a moving ball over our court (keep)
+Keys: Enter = next frame, answer unchanged; Y = the circle is on a moving ball over our court (keep)
       N = not a ball / wrong thing (drop)
       click the ball = move the label there and keep it
-      Backspace = go back one
+      Backspace = go back one; S = skip a frame with an edit on it (person, comments): left out of scoring
 Kept frames are written to Training/auto_labels/<vid>/reviewed/ (images + YOLO labels). Decisions are saved
 after every key in Training/auto_labels/<vid>/review/decisions.json, so you can stop and come back any time.
 """
@@ -36,9 +36,9 @@ def load_dec(vid):
     return json.load(open(p)) if os.path.exists(p) else {}
 
 
-def save(vid, name, ok, box):
+def save(vid, name, ok, box, skip=False):
     dec = load_dec(vid)
-    dec[name] = {"ok": ok, "box": box}
+    dec[name] = {"ok": ok, "box": box, "skip": True} if skip else {"ok": ok, "box": box}
     json.dump(dec, open(f"{ROOT}/{vid}/review/decisions.json", "w"), indent=0)
     out = f"{ROOT}/{vid}/reviewed"
     img, lbl = f"{out}/images/{name}.jpg", f"{out}/labels/{name}.txt"
@@ -68,19 +68,22 @@ body{margin:0;background:#111;color:#eee;font:15px system-ui,sans-serif}
 #done{padding:40px;font-size:20px}
 </style></head><body>
 <div id="bar"><span id="count"></span><span id="info"></span>
-<span><span class="k">Enter</span>/<span class="k">Y</span> ball &nbsp; <span class="k">N</span> not a ball &nbsp; click = move &nbsp; <span class="k">Backspace</span> back</span></div>
+<span><span class="k">Y</span> ball &nbsp; <span class="k">Enter</span> next (no change) &nbsp; <span class="k">N</span> not a ball &nbsp; <span class="k">S</span> skip (edited frame) &nbsp; click = move &nbsp; <span class="k">Backspace</span> back</span></div>
 <div id="wrap"><div id="main"><img id="img"><div id="ring"></div></div>
 <div><canvas id="zoom" width="420" height="420"></canvas><div id="zinfo" style="padding:6px 0;color:#aaa">zoom 3x around the circle</div></div></div>
 <script>
 let list=[], i=0;
 const img=document.getElementById('img'), ring=document.getElementById('ring'), z=document.getElementById('zoom').getContext('2d');
-async function load(){ list=await (await fetch('/items')).json(); i=list.findIndex(x=>!x.decision); if(i<0)i=list.length; show(); }
+async function load(){ list=await (await fetch('/items')).json();
+  list.forEach(x=>{ if(x.decision && x.side==='?') x.box=x.decision.ok ? x.decision.box : null; });   // exam: show saved clicks
+  i=list.findIndex(x=>!x.decision); if(i<0)i=list.length; show(); }
 function show(){
   const left=list.filter(x=>!x.decision).length;
   document.getElementById('count').innerHTML=`<b>${list.length-left}</b> of ${list.length} done`;
   if(i>=list.length){ document.getElementById('wrap').innerHTML='<div id="done">All done. You can close this tab.</div>'; return; }
   const it=list[i];
-  document.getElementById('info').textContent= it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)` :
+  const said=!it.decision ? '' : it.decision.skip ? ' · your answer: skipped' : it.decision.ok ? ' · your answer: ball (ring)' : ' · your answer: no ball';
+  document.getElementById('info').textContent= it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)${said}` :
     `${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
   img.src=`/img/${it.vid}/${it.name}.jpg`;
   img.decode().then(place).catch(()=>{ img.onload=place; });
@@ -96,19 +99,25 @@ function place(){
   z.drawImage(img,it.box[0]-70,it.box[1]-70,140,140,0,0,420,420);
   z.strokeStyle='#ffd400'; z.lineWidth=2; z.beginPath(); z.arc(210,210,Math.max(it.box[2],it.box[3])*1.5+18,0,7); z.stroke();
 }
-function decide(ok,box){
+function next(){   // next frame, answer untouched; past the end, back to the first frame still unanswered
+  i++; if(i>=list.length){ const j=list.findIndex(x=>!x.decision); if(j>=0) i=j; } show();
+}
+function decide(ok,box,skip){
   const it=list[i]; box=box||it.box;
   if(ok && !box) return;   // exam: no suggestion, click the ball
-  it.decision={ok,box}; it.box=box; i++; show();
-  fetch('/decide',{method:'POST',body:JSON.stringify({vid:it.vid,name:it.name,ok,box})})
+  if(!ok && it.side==='?') box=null;   // exam: no ball / skipped keeps no ring
+  it.decision={ok,box,skip}; it.box=box; i++; show();
+  fetch('/decide',{method:'POST',body:JSON.stringify({vid:it.vid,name:it.name,ok,box,skip:!!skip})})
     .catch(()=>alert('Could not save: is review_labels.py still running?'));
 }
 img.addEventListener('click',e=>{ const s=1920/img.clientWidth, it=list[i];
   decide(true,[e.offsetX*s,e.offsetY*s,(it.box&&it.box[2])||12,(it.box&&it.box[3])||12]); });
 document.addEventListener('keydown',e=>{
   if(i>=list.length && e.key!=='Backspace')return;
-  if(e.key==='Enter'||e.key==='y'||e.key==='Y'){e.preventDefault();decide(true);}
+  if(e.key==='Enter'){e.preventDefault(); next();}   // move on, change nothing
+  else if(e.key==='y'||e.key==='Y'){decide(true);}
   else if(e.key==='n'||e.key==='N'){decide(false);}
+  else if(e.key==='s'||e.key==='S'){decide(false,null,true);}
   else if(e.key==='Backspace'){e.preventDefault(); if(i>0){i--; show();}}
 });
 img.addEventListener('mousemove',e=>{ const it=list[i]; if(!it||it.box)return; const s=1920/img.clientWidth;
@@ -124,7 +133,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code, body, ctype):
-        self.send_response(code); self.send_header("Content-Type", ctype); self.end_headers(); self.wfile.write(body)
+        try:
+            self.send_response(code); self.send_header("Content-Type", ctype); self.end_headers(); self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            pass   # the browser moved on to the next frame before this one finished loading
 
     def do_GET(self):
         path = urlparse(self.path).path
@@ -146,13 +158,15 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isdir(f"{ROOT}/{os.path.basename(d['vid'])}/review"):
             return self._send(400, b"", "text/plain")
         with LOCK:
-            save(os.path.basename(d["vid"]), os.path.basename(d["name"]), bool(d["ok"]), [float(v) for v in d["box"]] if d.get("box") else None)
+            save(os.path.basename(d["vid"]), os.path.basename(d["name"]), bool(d["ok"]), [float(v) for v in d["box"]] if d.get("box") else None, bool(d.get("skip")))
         self._send(200, b"ok", "text/plain")
 
 
 if __name__ == "__main__":
     print(f"Review page: http://localhost:{PORT}  (Ctrl+C to stop)")
     try:
-        ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+        class Server(ThreadingHTTPServer):
+            allow_reuse_address = False   # Windows would let a second copy share the port and serve old pages
+        Server(("127.0.0.1", PORT), Handler).serve_forever()
     except KeyboardInterrupt:
         print("Stopped. Your answers are saved.")
