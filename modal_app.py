@@ -785,7 +785,18 @@ def run_cpu_pipeline_remote(job_id: str):
     )
 
     # -- analysis: rally segmentation + hit/bounce event detection ---------
-    analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"])
+    sound = None
+    try:
+        if not analysis.USE_SOUND_HITS:
+            raise RuntimeError("off (analysis.USE_SOUND_HITS)")
+        import cv2
+        import sound_hits
+        cap = cv2.VideoCapture(p["video_path"])
+        sound = sound_hits.video_sound_frames(p["video_path"], cap.get(cv2.CAP_PROP_FPS) or config.TRACKER_FRAME_RATE)
+        cap.release()
+    except Exception as e:   # no audio or unreadable: the point rules run without the sound check
+        print(f"[job {job_id}] sound check skipped: {e}")
+    analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound)
 
     # -- shot_type: serve/volley/groundstroke classification ----------------
     # Bounce-primary as of the 2026-09-23 fix -- see module docstring for

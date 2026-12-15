@@ -109,6 +109,10 @@ KINK_BASELINE_FRAMES = 2
 # camera ~11-17 frames after contact (serves: after the between-point pause).
 # That return trip can only follow a far-player hit.
 USE_GAP_HITS = True
+# Guessed hits need a hit sound (sound_hits.py). Off: on the 20 truth points it cost a point at 4K
+# (18 -> 17) and at 1080p (12 -> 11), Dec 15; the guessed hit frames are too rough to check this way.
+USE_SOUND_HITS = False
+SOUND_HIT_TOL_FRAMES = 8
 GAP_HIT_MIN_GAP = 4                  # frames with no real ball detection
 GAP_HIT_NEW_POINT_GAP = 45           # longer gap = a new point, i.e. a far serve
 GAP_HIT_MIN_VY_AFTER = 8.0           # px/frame toward the camera after reappearing
@@ -1120,8 +1124,22 @@ def split_on_event_gap(hits, bounces, gap_threshold=EVENT_GAP_SPLIT_FRAMES):
     return sub_rallies
 
 
+def drop_silent_guessed_hits(hits, sound_frames):
+    """Guessed hits (estimated=True) need a hit sound within SOUND_HIT_TOL_FRAMES; seen hits stay.
+    The audio offset comes from the seen hits; no usable audio = nothing dropped."""
+    import sound_hits
+    if sound_frames is None or not len(sound_frames):
+        return hits, 0
+    lag = sound_hits.estimate_lag(sound_frames, [h["frame"] for h in hits if not h.get("estimated")])
+    if lag is None:
+        return hits, 0
+    s = np.asarray(sound_frames, float) + lag
+    kept = [h for h in hits if not h.get("estimated") or np.min(np.abs(s - h["frame"])) <= SOUND_HIT_TOL_FRAMES]
+    return kept, len(hits) - len(kept)
+
+
 def run_analysis(csv_path, output_path="rally_events.csv",
-                  min_sub_rally_length=MIN_RALLY_LENGTH_FRAMES):
+                  min_sub_rally_length=MIN_RALLY_LENGTH_FRAMES, sound_frames=None):
     ball_df, player_df = load_data(csv_path)
     ball_df = smooth_trajectory(ball_df, player_df)
 
@@ -1188,6 +1206,10 @@ def run_analysis(csv_path, output_path="rally_events.csv",
             print(f"Net events: {len(net_events)} (ball stopped by the net; {len(toss_net_hits)} "
                   f"with the serve inferred from the toss); "
                   f"{n_before - (len(all_bounces) - len(net_events))} bounce(s) inside them dropped")
+
+        if USE_SOUND_HITS:
+            all_hits, n_silent = drop_silent_guessed_hits(all_hits, sound_frames)
+            print(f"Sound check: {n_silent} guessed hit(s) with no hit sound dropped")
 
     for start, end in coarse_rallies:
         if USE_IMPULSE_EVENTS:

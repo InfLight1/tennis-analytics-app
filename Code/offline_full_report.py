@@ -32,6 +32,7 @@ def main():
     ap.add_argument("--video", help="video file: tell players apart by clothing colour")
     ap.add_argument("--names", help="player names: near end at the start, then far (comma-separated)")
     ap.add_argument("--fps", type=float, help="video frame rate: adds video times for each pattern")
+    ap.add_argument("--sound-video", help="video whose audio checks the guessed hits (sound_hits.py)")
     a = ap.parse_args()
 
     config.FRAME_HEIGHT = a.frame_height
@@ -49,7 +50,11 @@ def main():
     total = int(max(cands["frame"].max(), players["frame"].max())) + 1
     detection_merge.merge_and_link([(cands.to_dict("records"), players.to_dict("records"))], total, P["raw"])
     transform.interpolate_and_transform(P["raw"], a.matrix, P["match"])
-    analysis.run_analysis(P["match"], output_path=P["events"])
+    sound = None
+    if a.sound_video:
+        import sound_hits
+        sound = sound_hits.video_sound_frames(a.sound_video, a.fps or config.TRACKER_FRAME_RATE)
+    analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound)
 
     classified = shot_type.classify_shot_types(pd.read_csv(P["events"]))
     labels, qa = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
