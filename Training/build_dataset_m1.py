@@ -4,7 +4,8 @@ as a coloured streak; lights, posts and balls lying still stay grey, so the mode
 
 Each frame is re-read from its source video and checked against the labeled picture (frames that don't match
 are dropped). Far-court close-ups are left out (the zoom pass can be added later). Test and exam videos are never
-included; FHKh3CLIxMA is left out too (Nov 7: possible minor).
+included. Empty-court clips (Training/empty_courts, CC BY stock footage, no ball anywhere) add no-ball pictures so
+the model learns that fence ties, court specks and lines are not balls (Dec 15: the set had only 9 no-ball pictures).
 
 Usage: python Training/build_dataset_m1.py [--limit N]  -> Training/datasets/ball_m1/{train,valid}/{images,labels} + data.yaml
 """
@@ -21,7 +22,9 @@ from motion_frames import motion_image, step_of  # noqa: E402
 
 SRC = "Training/datasets/ball_v5"
 OUT = "Training/datasets/ball_m1"
-SKIP = {"FHKh3CLIxMA", "YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE", "b0zYvD-8PjY", "FCoNsT2hgeY", "mzwn-XM7fS8"}
+SKIP = {"YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE", "b0zYvD-8PjY", "FCoNsT2hgeY", "mzwn-XM7fS8"}
+EMPTY_DIR = "Training/empty_courts"
+EMPTY_EVERY_S = {"8Uq-83eF6M0": 1.0, "9Qo2PoOCU6A": 1.0, "zWQs7kTKcEY": 3.0}   # zWQs is one still shot: fewer samples
 JPG = [cv2.IMWRITE_JPEG_QUALITY, 94, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
 
 
@@ -83,6 +86,30 @@ def work(job):
     return video, len(items), len(done)
 
 
+def add_empty(vid, every_s):
+    """No-ball motion pictures from one empty-court clip; every 10th goes to valid."""
+    cap = cv2.VideoCapture(f"{EMPTY_DIR}/{vid}.mp4")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    k, n = step_of(fps), int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    made = 0
+    for i, fn in enumerate(range(k, n - k, max(1, int(round(every_s * fps))))):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fn - k)
+        frs = []
+        for _ in range(2 * k + 1):
+            ok, fr = cap.read()
+            if not ok:
+                break
+            frs.append(cv2.resize(fr, (al.W, al.H), interpolation=cv2.INTER_AREA))
+        if len(frs) < 2 * k + 1:
+            continue
+        split = "valid" if i % 10 == 9 else "train"
+        base = f"empty_{vid}_f{fn:06d}"
+        cv2.imwrite(f"{OUT}/{split}/images/{base}.jpg", motion_image(frs[0], frs[k], frs[2 * k]), JPG)
+        open(f"{OUT}/{split}/labels/{base}.txt", "w").close()
+        made += 1
+    return made
+
+
 items_vid = {}
 
 
@@ -103,6 +130,8 @@ def main():
     with Pool(min(8, len(jobs)), initializer=_init, initargs=(dict(items_vid),)) as pool:
         for video, n, ok in pool.imap_unordered(work, jobs):
             print(f"{os.path.basename(video)[:30]:30} {ok}/{n} frames", flush=True)
+    for vid, every_s in EMPTY_EVERY_S.items():
+        print(f"empty court {vid}: {add_empty(vid, every_s)} no-ball pictures", flush=True)
     with open(f"{OUT}/data.yaml", "w") as f:
         f.write(f"path: {os.path.abspath(OUT)}\ntrain: train/images\nval: valid/images\nnc: 1\nnames: ['tennis-ball']\n")
     for split in ("train", "valid"):

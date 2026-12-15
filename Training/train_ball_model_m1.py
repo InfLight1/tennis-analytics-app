@@ -16,8 +16,10 @@ if __name__ == "__main__":
         m = YOLO(LAST)
         m.train(resume=True)
     else:
-        m = YOLO(START)
-        m.train(data=DATA, epochs=int(sys.argv[1]) if sys.argv[1:] else 30, imgsz=1280, batch=8, name="tennis_ball_m1",
+        # `python Training/train_ball_model_m1.py 25 from <weights.pt> <name>`: keep training an earlier run on a rebuilt set
+        start, name = (sys.argv[3], sys.argv[4]) if sys.argv[2:3] == ["from"] else (START, "tennis_ball_m1")
+        m = YOLO(start)
+        m.train(data=DATA, epochs=int(sys.argv[1]) if sys.argv[1:] else 30, imgsz=1280, batch=8, name=name,
                 patience=8, lr0=0.005, lrf=0.1, warmup_epochs=1, hsv_h=0.0, hsv_s=0.0, hsv_v=0.3,
                 workers=0, save=True, plots=True, project=ROOT + r"\runs\detect", exist_ok=True)
     print("SAVE_DIR", m.trainer.save_dir)
