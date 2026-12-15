@@ -648,8 +648,12 @@ def merge_detection_remote(job_id: str, n_chunks: int, total_frames: int) -> dic
 
     results = [(_records(f"{chunk_dir}/ball_{i:03d}.csv"), _records(f"{chunk_dir}/players_{i:03d}.csv"))
                for i in range(n_chunks)]
+    import cv2
+    cap = cv2.VideoCapture(p["video_path"])
+    frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or None   # linker pixel settings scale to it
+    cap.release()
     n_rows = detection_merge.merge_and_link(
-        results, total_frames, p["raw_csv_path"], debug_dump_path=p["ball_candidates_debug_path"]
+        results, total_frames, p["raw_csv_path"], debug_dump_path=p["ball_candidates_debug_path"], frame_w=frame_w
     )
     volume.commit()
     return {"raw_csv_path": p["raw_csv_path"], "rows": n_rows}

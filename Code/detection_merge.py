@@ -21,16 +21,17 @@ def plan_chunks(total_frames, chunk_frames):
     return [(s, min(s + chunk_frames, total_frames)) for s in range(0, total_frames, chunk_frames)]
 
 
-def merge_and_link(chunk_results, total_frames, raw_csv_path, debug_dump_path=None):
-    """chunk_results: iterable of (ball_candidates, player_rows) per chunk."""
+def merge_and_link(chunk_results, total_frames, raw_csv_path, debug_dump_path=None, frame_w=None):
+    """chunk_results: iterable of (ball_candidates, player_rows) per chunk. frame_w: the video's width (the
+    linker's pixel settings scale to it; None = the 4K they were tuned on)."""
     ball_candidates, player_rows = [], []
     for balls, players in chunk_results:
         ball_candidates.extend(balls)
         player_rows.extend(players)
 
     ball_rows = ball_linker.link_ball_detections(
-        ball_candidates, total_frames, debug_dump_path=debug_dump_path
-    )
+        ball_candidates, total_frames, debug_dump_path=debug_dump_path,
+        **({"frame_w": frame_w} if frame_w else {}))
     rows = ball_rows + player_rows
     rows.sort(key=lambda r: (r["frame"], r["type"]))
     with open(raw_csv_path, "w", newline="") as f:

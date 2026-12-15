@@ -553,7 +553,7 @@ def run_detection(
     print(f"\nDone reading -- {frame_num} frames processed. Resolving ball tracks...")
     if use_linker:
         resolved_ball_rows = ball_linker.link_ball_detections(
-            ball_candidates, frame_num, debug_dump_path=debug_dump_path
+            ball_candidates, frame_num, debug_dump_path=debug_dump_path, frame_w=frame_width
         )
     else:
         resolved_ball_rows = _select_active_ball_per_frame(

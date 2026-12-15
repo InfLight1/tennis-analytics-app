@@ -130,13 +130,21 @@ def link_ball_detections(
     min_track_points=config.BALL_LINK_MIN_TRACK_POINTS,
     min_median_speed=config.BALL_LINK_MIN_MEDIAN_SPEED_PX,
     debug_dump_path=None,
+    frame_w=config.BALL_LINK_TUNED_WIDTH,
 ):
     """
     candidates: list of dicts or DataFrame with frame, pixel_x, pixel_y,
     x1, y1, x2, y2, confidence (raw, untracked model output).
     Returns one dict per frame in range(total_frames), same shape as
     detection._select_active_ball_per_frame's rows.
+    frame_w: the video's width; every pixel setting was tuned on 4K and is scaled to it (1080p = half).
     """
+    px = frame_w / config.BALL_LINK_TUNED_WIDTH
+    static_radius_px, dup_px, base_gate = static_radius_px * px, dup_px * px, base_gate * px
+    max_step_px, min_median_speed = max_step_px * px, min_median_speed * px
+    fast_px = config.BALL_LINK_FAST_SEGMENT_PX * px
+    local_slow_px = config.BALL_LINK_LOCAL_SLOW_PX * px
+    roller_px = config.BALL_LINK_ROLLER_MAX_PX * px
     df = pd.DataFrame(candidates)
     empty = [_empty_row(f) for f in range(total_frames)]
     if df.empty:
@@ -171,7 +179,7 @@ def link_ball_detections(
         if st["n"] < min_track_points:
             return False
         return bool(st["median_speed"] >= min_median_speed) or bool(
-            config.BALL_LINK_FAST_SEGMENT_PX and st["fast"] >= config.BALL_LINK_FAST_SEGMENT_PX)
+            fast_px and st["fast"] >= fast_px)
     moving["accepted"] = moving["track_id"].map(accept)
     moving["track_fast_px"] = moving["track_id"].map(lambda t: stats[t]["fast"])
     moving["track_path_px"] = moving["track_id"].map(lambda t: stats[t]["path"])
@@ -183,9 +191,11 @@ def link_ball_detections(
 
     acc = moving[moving["accepted"]]
     rows = list(empty)
+    if acc.empty:
+        return rows
     # When two accepted tracks overlap in a frame, keep the one with the
     # longer total path (the rally ball), then higher confidence.
-    if config.BALL_LINK_LOCAL_SLOW_PX:
+    if local_slow_px:
         # Moving slowly RIGHT NOW (median step over the nearby frames of its
         # own track) loses to an overlapping track that is moving: at frame
         # 4641 a serve into the net lost to a ball that had been rolling
@@ -198,7 +208,7 @@ def link_ball_detections(
             st = st.where(st > dup_px)
             w = config.BALL_LINK_LOCAL_WINDOW
             local.append(st.rolling(2 * w + 1, center=True, min_periods=2).median())
-        acc["_slow"] = (pd.concat(local).reindex(acc.index) < config.BALL_LINK_LOCAL_SLOW_PX).fillna(False)
+        acc["_slow"] = (pd.concat(local).reindex(acc.index) < local_slow_px).fillna(False)
         if config.BALL_LINK_DEAD_AFTER_FRAMES:
             # A ball still slow a second later is dead (2026-10-21: one rolled
             # across the court for 2 s and filled the gap where the far
@@ -210,10 +220,10 @@ def link_ball_detections(
             acc = acc[~dead]
         acc = acc.sort_values(["frame", "_slow", "track_path_px", "confidence"],
                               ascending=[True, True, False, False])
-    elif config.BALL_LINK_ROLLER_MAX_PX:
+    elif roller_px:
         # A stray ball rolling along the court never moves fast, however long
         # it is tracked: it loses to any track that does at some point.
-        acc = acc.assign(_roller=acc["track_fast_px"] < config.BALL_LINK_ROLLER_MAX_PX)
+        acc = acc.assign(_roller=acc["track_fast_px"] < roller_px)
         acc = acc.sort_values(["frame", "_roller", "track_path_px", "confidence"],
                               ascending=[True, True, False, False])
     elif config.BALL_LINK_PREFER_FAST:
