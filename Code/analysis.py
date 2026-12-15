@@ -110,7 +110,6 @@ KINK_BASELINE_FRAMES = 2
 # That return trip can only follow a far-player hit.
 USE_GAP_HITS = True
 GAP_HIT_MIN_GAP = 4                  # frames with no real ball detection
-GAP_HIT_MAX_GAP = 200
 GAP_HIT_NEW_POINT_GAP = 45           # longer gap = a new point, i.e. a far serve
 GAP_HIT_MIN_VY_AFTER = 8.0           # px/frame toward the camera after reappearing
 GAP_HIT_REAPPEAR_OFFSET = 13         # contact ~13 frames before the ball reappears (measured)
@@ -855,9 +854,7 @@ def detect_gap_hits(ball_df, player_df, existing_hits):
     out = []
     for i in np.where(np.diff(F) > GAP_HIT_MIN_GAP)[0]:
         last, first = i, i + 1
-        gap = F[first] - F[last]
-        if gap > GAP_HIT_MAX_GAP:
-            continue
+        gap = F[first] - F[last]   # no upper cap: a far serve after a long dead time is still a serve
         after = vy(range(first, first + 5))
         if after is None or after < GAP_HIT_MIN_VY_AFTER or not PX[first] > GAP_HIT_FAR_PROJ_X:
             continue
