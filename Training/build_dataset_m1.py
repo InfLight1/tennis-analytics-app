@@ -77,10 +77,8 @@ def work(job):
         for src in imgs:   # v5 repeats scarce frames: keep the repeats (same balance)
             base = os.path.basename(src).rsplit(".", 1)[0]
             cv2.imwrite(f"{OUT}/{split}/images/{base}.jpg", img, JPG)
-            lbl = src.replace(os.sep + "images" + os.sep, os.sep + "labels" + os.sep).rsplit(".", 1)[0] + ".txt"
-            lbl = lbl.replace("/images/", "/labels/")
-            dst = f"{OUT}/{split}/labels/{base}.txt"
-            open(dst, "w").write(open(lbl).read() if os.path.exists(lbl) else "")
+            lbl = f"{SRC}/{split}/labels/{base}.txt"
+            open(f"{OUT}/{split}/labels/{base}.txt", "w").write(open(lbl).read() if os.path.exists(lbl) else "")
         done.append(fn)
     return video, len(items), len(done)
 
@@ -108,7 +106,11 @@ def main():
     with open(f"{OUT}/data.yaml", "w") as f:
         f.write(f"path: {os.path.abspath(OUT)}\ntrain: train/images\nval: valid/images\nnc: 1\nnames: ['tennis-ball']\n")
     for split in ("train", "valid"):
-        print(split, len(os.listdir(f"{OUT}/{split}/images")), "pictures")
+        lbls = glob.glob(f"{OUT}/{split}/labels/*.txt")
+        print(split, len(os.listdir(f"{OUT}/{split}/images")), "pictures,",
+              sum(os.path.getsize(x) > 0 for x in lbls), "with a ball")
+    if not any(os.path.getsize(x) > 0 for x in glob.glob(f"{OUT}/train/labels/*.txt")):
+        raise SystemExit("every label is empty: the label copy is broken")
 
 
 def _init(m):

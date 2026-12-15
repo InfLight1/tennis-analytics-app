@@ -7,7 +7,12 @@ SP="$(cd "$(dirname "$0")" && pwd)"; W="$1"; TAG="$2"; M=""
 cd "$SP/../../Code"
 export PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1; PY=../.venv/Scripts/python.exe
 A="--width 1920 --imgsz ${IMGSZ:-1280} --half $M"
-$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip2.mp4 "$SP/cands_clip2_$TAG.csv" --end-frame 2800 $A | tail -1
-$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip.mp4 "$SP/cands_clip1_$TAG.csv" $A | tail -1
-$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip2.mp4 "$SP/cands_clip2full_$TAG.csv" $A | tail -1
+Z2=""; Z1=""
+if [ -n "$ZOOM" ]; then   # ZOOM=1: also the far-court zoom pass (crop blown up to BALL_FAR_ZOOM_IMGSZ)
+  Z2="--far-zoom-matrix ../Diagnostics/perspective_matrix_76a383379d90_auto.npy"
+  Z1="--far-zoom-matrix ../Diagnostics/perspective_matrix_clip1_auto.npy"
+fi
+$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip2.mp4 "$SP/cands_clip2_$TAG.csv" --end-frame 2800 $A $Z2 | tail -1
+$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip.mp4 "$SP/cands_clip1_$TAG.csv" $A $Z1 | tail -1
+$PY "$SP/extract_with_model.py" "$W" ../Videos/tennis1_clip2.mp4 "$SP/cands_clip2full_$TAG.csv" $A $Z2 | tail -1
 bash "$SP/score_all.sh" "$TAG" "$SP/cands_clip2_$TAG.csv" "$SP/cands_clip1_$TAG.csv" "$SP/cands_clip2full_$TAG.csv"
