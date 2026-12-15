@@ -998,9 +998,46 @@ def _alert_players(job_id: str, title: str, body: str):
         print(f"[job {job_id}] alert failed: {e}")
 
 
+# The point rules count frames at 30 fps (config.TRACKER_FRAME_RATE). A faster video (60 fps
+# filming) is rewritten at 30 fps once, before anything else reads it (~1.5 s per 20 s of 1080p60
+# on 16 laptop cores, Dec 15), so 30 fps filming stays the faster choice.
+PIPELINE_FPS = 30
+PIPELINE_FPS_MARGIN = 10      # 25-40 fps videos run as they are
+
+
+def to_pipeline_fps_args(src: str, dst: str) -> list:
+    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?",
+            "-vf", f"fps={PIPELINE_FPS}", "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
+            "-c:a", "copy", "-movflags", "+faststart", dst]
+
+
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600)
+def to_pipeline_fps_remote(job_id: str):
+    import subprocess
+    import time
+    import cv2
+    volume.reload()
+    path = _job_paths(job_id)["video_path"]
+    cap = cv2.VideoCapture(path)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 0
+    cap.release()
+    if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN:
+        return fps
+    started, tmp = time.time(), f"{path}.30fps.mp4"
+    r = subprocess.run(to_pipeline_fps_args(path, tmp), capture_output=True, text=True)
+    if r.returncode != 0 or not os.path.exists(tmp):
+        raise RuntimeError(f"couldn't convert the {fps:.0f} fps video to {PIPELINE_FPS} fps: {r.stderr.strip()[-300:]}")
+    os.replace(tmp, path)
+    volume.commit()
+    print(f"[job {job_id}] {fps:.0f} fps video rewritten at {PIPELINE_FPS} fps in {time.time() - started:.0f} s")
+    return PIPELINE_FPS
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=14400)  # must outlast run_detection_remote + the CPU chain
 def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: str):
     try:
+        to_pipeline_fps_remote.remote(job_id)
+        volume.reload()
         _write_status(job_id, stage="detecting", message="Running ball/player detection (GPU)...")
         try:
             import time
