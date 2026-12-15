@@ -143,12 +143,15 @@ DETECTION_CHUNK_SEEK = True   # chunked detection seeks to its start frame (veri
 # downscale; Training/runs/detect/tennis_ball_v1-5/args.yaml). Running 4K
 # footage at 1280 is a 3x downscale -- the ball arrives at half the size the
 # model learned. Keep the training scale: imgsz = frame width / 1.5.
+# Up to 1080p, never shrink: 1080p at 1920 beat 1280 on the San Ramon clips
+# shrunk to 1080p (ball events F1 0.47 -> 0.61 and 0.45 -> 0.67, Dec 15).
 BALL_TRAIN_FRAME_WIDTH = 1920
 BALL_TRAIN_IMGSZ = 1280
+BALL_NATIVE_MAX_WIDTH = 1920
 
 
 def ball_inference_imgsz(frame_width):
-    size = frame_width * BALL_TRAIN_IMGSZ / BALL_TRAIN_FRAME_WIDTH
+    size = max(frame_width * BALL_TRAIN_IMGSZ / BALL_TRAIN_FRAME_WIDTH, min(frame_width, BALL_NATIVE_MAX_WIDTH))
     return max(INFERENCE_IMGSZ, int(round(size / 32)) * 32)
 # Far-court zoom: a second ball-model pass over the far half of the court, cut out at full detail, so the
 # small far ball is seen ~2x bigger (the v5 model trains on such close-ups). Off until the old-vs-new
