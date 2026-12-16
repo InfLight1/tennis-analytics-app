@@ -3,6 +3,8 @@
 Run:  .venv\\Scripts\\python.exe Training\\review_labels.py      then open http://localhost:8790
       add --exam for the exam answer key (Training/exam_labels, port 8791): no suggested circle, click the ball
       or press N
+      add --noball for the no-ball check (Training/noball_review, port 8792): the ring is the model's guess;
+      Y = it is a moving ball, click = a moving ball elsewhere, N = no moving ball anywhere (balls lying still don't count)
 Keys: Enter = next frame, answer unchanged; Y = the circle is on a moving ball over our court (keep)
       N = not a ball / wrong thing (drop)
       click the ball = move the label there and keep it
@@ -15,8 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 EXAM = "--exam" in sys.argv
-ROOT = "Training/exam_labels" if EXAM else "Training/auto_labels"
-PORT = 8791 if EXAM else 8790
+NOBALL = "--noball" in sys.argv
+ROOT = "Training/exam_labels" if EXAM else "Training/noball_review" if NOBALL else "Training/auto_labels"
+PORT = 8791 if EXAM else 8792 if NOBALL else 8790
 W, H = 1920, 1080
 LOCK = threading.Lock()   # key presses can arrive together: one save at a time
 
@@ -83,7 +86,8 @@ function show(){
   if(i>=list.length){ document.getElementById('wrap').innerHTML='<div id="done">All done. You can close this tab.</div>'; return; }
   const it=list[i];
   const said=!it.decision ? '' : it.decision.skip ? ' · your answer: skipped' : it.decision.ok ? ' · your answer: ball (ring)' : ' · your answer: no ball';
-  document.getElementById('info').textContent= it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)${said}` :
+  document.getElementById('info').textContent= it.side==='nb' ? `${it.vid} · Y if the ring is on a moving ball, click a moving ball elsewhere, N if no moving ball anywhere (still balls don't count)${said}` :
+    it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)${said}` :
     `${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
   img.src=`/img/${it.vid}/${it.name}.jpg`;
   img.decode().then(place).catch(()=>{ img.onload=place; });
