@@ -8,6 +8,9 @@ Run:  .venv\\Scripts\\python.exe Training\\review_labels.py      then open http:
       add --wrongbox for the wrong-box check (Training/wrongbox_review, port 8793): the ring is where the app put the
       ball on a frame with no ball in play; Y = the ring is on a real ball (any ball), click = the ring is off but
       that is the ball it meant, N = the ring is on something that is not a ball
+      add --extra for the every-ball check (Training/extra_review, port 8794): training pictures labeled with one ball,
+      the yellow ring = a box the model drew that the labels don't have (green rings = balls already labeled);
+      Y = the ring is on a moving ball (in play or not), click = a moving ball the ring just misses, N = not a moving ball
 Keys: Enter = next frame, answer unchanged; Y = the circle is on a moving ball over our court (keep)
       N = not a ball / wrong thing (drop)
       click the ball = move the label there and keep it
@@ -22,9 +25,10 @@ from urllib.parse import parse_qs, urlparse
 EXAM = "--exam" in sys.argv
 NOBALL = "--noball" in sys.argv
 WRONGBOX = "--wrongbox" in sys.argv
+EXTRA = "--extra" in sys.argv
 ROOT = ("Training/exam_labels" if EXAM else "Training/noball_review" if NOBALL else "Training/wrongbox_review" if WRONGBOX
-        else "Training/auto_labels")
-PORT = 8791 if EXAM else 8792 if NOBALL else 8793 if WRONGBOX else 8790
+        else "Training/extra_review" if EXTRA else "Training/auto_labels")
+PORT = 8791 if EXAM else 8792 if NOBALL else 8793 if WRONGBOX else 8794 if EXTRA else 8790
 W, H = 1920, 1080
 LOCK = threading.Lock()   # key presses can arrive together: one save at a time
 
@@ -48,6 +52,8 @@ def save(vid, name, ok, box, skip=False):
     dec = load_dec(vid)
     dec[name] = {"ok": ok, "box": box, "skip": True} if skip else {"ok": ok, "box": box}
     json.dump(dec, open(f"{ROOT}/{vid}/review/decisions.json", "w"), indent=0)
+    if EXTRA:
+        return   # extra balls are added to the training labels by build_dataset_m1.py, nothing to copy
     out = f"{ROOT}/{vid}/reviewed"
     img, lbl = f"{out}/images/{name}.jpg", f"{out}/labels/{name}.txt"
     if ok:
@@ -71,6 +77,7 @@ body{margin:0;background:#111;color:#eee;font:15px system-ui,sans-serif}
 #main{position:relative;flex:1}
 #main img{width:100%;display:block;cursor:crosshair}
 #ring{position:absolute;border:2px solid #ffd400;border-radius:50%;pointer-events:none}
+.have{position:absolute;border:2px solid #3ddc84;border-radius:50%;pointer-events:none}
 #zoom,#zoom2{width:420px;height:420px;image-rendering:pixelated;border:1px solid #555;background:#000}
 .k{display:inline-block;border:1px solid #777;border-radius:4px;padding:0 6px;margin:0 2px}
 #done{padding:40px;font-size:20px}
@@ -92,15 +99,20 @@ function show(){
   if(i>=list.length){ document.getElementById('wrap').innerHTML='<div id="done">All done. You can close this tab.</div>'; return; }
   const it=list[i];
   const said=!it.decision ? '' : it.decision.skip ? ' · your answer: skipped' : it.decision.ok ? ' · your answer: ball (ring)' : ' · your answer: no ball';
-  document.getElementById('info').textContent= it.side==='wb' ? `${it.vid} (${it.set}) · Y if the ring is on a real ball (any ball, moving or still), N if it is on something else; click if the ring just misses a ball${said}` :
+  document.getElementById('info').textContent= it.side==='xb' ? `${it.vid} · Y if the yellow ring is on a moving ball (in play or not), click a moving ball it just misses, N if not a moving ball (still balls don't count; green = already labeled)${said}` :
+    it.side==='wb' ? `${it.vid} (${it.set}) · Y if the ring is on a real ball (any ball, moving or still), N if it is on something else; click if the ring just misses a ball${said}` :
     it.side==='nb' ? `${it.vid} · Y if the ring is on a moving ball, click a moving ball elsewhere, N if no moving ball anywhere (still balls don't count)${said}` :
     it.side==='?' ? `${it.vid} · exam: click the ball in play, N if none (zoom follows the mouse)${said}` :
     `${it.vid} · ${it.side} side · ${it.model_found?'model saw it':'model missed it'}${it.fill?' · filled from path':''}`;
-  img.src=`/img/${it.vid}/${it.name}.jpg`;
+  img.src=`/img/${it.vid}/${it.image||it.name}.jpg`;
   img.decode().then(place).catch(()=>{ img.onload=place; });
 }
 function place(){
   const it=list[i], s=img.clientWidth/1920;
+  document.querySelectorAll('.have').forEach(e=>e.remove());
+  (it.labeled||[]).forEach(b=>{ const d=document.createElement('div'), r=Math.max(Math.max(b[2],b[3])/2+10,16/s);
+    d.className='have'; d.style.left=(b[0]*s-r*s)+'px'; d.style.top=(b[1]*s-r*s)+'px'; d.style.width=d.style.height=(2*r*s)+'px';
+    document.getElementById('main').appendChild(d); });
   if(!it.box){ ring.style.display='none'; z.drawImage(img,0,0,1920,1080,0,105,420,236); return; }
   ring.style.display='block';
   const r=Math.max(Math.max(it.box[2],it.box[3])/2+10, 16/s);
@@ -149,7 +161,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, body, ctype):
         try:
-            self.send_response(code); self.send_header("Content-Type", ctype); self.end_headers(); self.wfile.write(body)
+            self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            for k in range(0, len(body), 65536):   # one big write stalled on Windows past ~190 KB (Dec 16)
+                self.wfile.write(body[k:k + 65536])
         except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
             pass   # the browser moved on to the next frame before this one finished loading
 

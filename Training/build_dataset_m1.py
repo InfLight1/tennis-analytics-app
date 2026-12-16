@@ -7,7 +7,11 @@ are dropped). Far-court close-ups are left out (the zoom pass can be added later
 included. Empty-court clips (Training/empty_courts, CC BY stock footage, no ball anywhere) add no-ball pictures so
 the model learns that fence ties, court specks and lines are not balls (Dec 15: the set had only 9 no-ball pictures).
 
+Extra balls Rudra confirmed in the every-ball check (make_extra_review.py, Dec 16) are added to the labels: the
+auto-labeled pictures carried one ball each, so other moving balls in them were taught as "not a ball".
+
 Usage: python Training/build_dataset_m1.py [--limit N]  -> Training/datasets/ball_m1/{train,valid}/{images,labels} + data.yaml
+       python Training/build_dataset_m1.py --labels-only   rewrite the labels only (after the every-ball check), pictures kept
 """
 import collections, glob, os, re, sys
 from multiprocessing import Pool
@@ -80,8 +84,7 @@ def work(job):
         for src in imgs:   # v5 repeats scarce frames: keep the repeats (same balance)
             base = os.path.basename(src).rsplit(".", 1)[0]
             cv2.imwrite(f"{OUT}/{split}/images/{base}.jpg", img, JPG)
-            lbl = f"{SRC}/{split}/labels/{base}.txt"
-            open(f"{OUT}/{split}/labels/{base}.txt", "w").write(open(lbl).read() if os.path.exists(lbl) else "")
+            open(f"{OUT}/{split}/labels/{base}.txt", "w").write(label_text(split, base))
         done.append(fn)
     return video, len(items), len(done)
 
@@ -142,9 +145,37 @@ def main():
         raise SystemExit("every label is empty: the label copy is broken")
 
 
+def label_text(split, base):
+    lbl = f"{SRC}/{split}/labels/{base}.txt"
+    text = open(lbl).read() if os.path.exists(lbl) else ""
+    for cx, cy, w, h in EXTRA.get((split, base), []):
+        w, h = max(w, 8.0), max(h, 8.0)
+        text = (text.rstrip("\n") + "\n" if text.strip() else "") + f"0 {cx / al.W:.6f} {cy / al.H:.6f} {w / al.W:.6f} {h / al.H:.6f}\n"
+    return text
+
+
+def labels_only():
+    n = 0
+    for split in ("train", "valid"):
+        for p in glob.glob(f"{OUT}/{split}/labels/*.txt"):
+            base = os.path.basename(p)[:-4]
+            if base.startswith("empty_"):
+                continue
+            new = label_text(split, base)
+            if open(p).read() != new:
+                open(p, "w").write(new)
+                n += 1
+    print(f"{n} label files changed ({sum(len(v) for v in EXTRA.values())} extra balls on {len(EXTRA)} pictures)")
+    for cache in glob.glob(f"{OUT}/*/labels.cache"):
+        os.remove(cache)   # YOLO would keep reading the old labels
+
+
 def _init(m):
     items_vid.update(m)
 
 
+from make_extra_review import approved  # noqa: E402
+EXTRA = approved()
+
 if __name__ == "__main__":
-    main()
+    labels_only() if "--labels-only" in sys.argv else main()
