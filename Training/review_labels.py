@@ -66,14 +66,15 @@ body{margin:0;background:#111;color:#eee;font:15px system-ui,sans-serif}
 #main{position:relative;flex:1}
 #main img{width:100%;display:block;cursor:crosshair}
 #ring{position:absolute;border:2px solid #ffd400;border-radius:50%;pointer-events:none}
-#zoom{width:420px;height:420px;image-rendering:pixelated;border:1px solid #555;background:#000}
+#zoom,#zoom2{width:420px;height:420px;image-rendering:pixelated;border:1px solid #555;background:#000}
 .k{display:inline-block;border:1px solid #777;border-radius:4px;padding:0 6px;margin:0 2px}
 #done{padding:40px;font-size:20px}
 </style></head><body>
 <div id="bar"><span id="count"></span><span id="info"></span>
 <span><span class="k">Y</span> ball &nbsp; <span class="k">Enter</span> next (no change) &nbsp; <span class="k">N</span> not a ball &nbsp; <span class="k">S</span> skip (edited frame) &nbsp; click = move &nbsp; <span class="k">Backspace</span> back</span></div>
 <div id="wrap"><div id="main"><img id="img"><div id="ring"></div></div>
-<div><canvas id="zoom" width="420" height="420"></canvas><div id="zinfo" style="padding:6px 0;color:#aaa">zoom 3x around the circle</div></div></div>
+<div><canvas id="zoom" width="420" height="420"></canvas><div id="zinfo" style="padding:6px 0;color:#aaa">zoom 3x around the circle</div>
+<canvas id="zoom2" width="420" height="420"></canvas><div style="padding:6px 0;color:#aaa">zoom 3x around the mouse</div></div></div>
 <script>
 let list=[], i=0;
 const img=document.getElementById('img'), ring=document.getElementById('ring'), z=document.getElementById('zoom').getContext('2d');
@@ -127,6 +128,10 @@ document.addEventListener('keydown',e=>{
 img.addEventListener('mousemove',e=>{ const it=list[i]; if(!it||it.box)return; const s=1920/img.clientWidth;
   const x=e.offsetX*s, y=e.offsetY*s; z.imageSmoothingEnabled=false; z.fillRect(0,0,420,420);
   z.drawImage(img,x-70,y-70,140,140,0,0,420,420); z.strokeStyle='#ffd400'; z.strokeRect(195,195,30,30); });
+const z2=document.getElementById('zoom2').getContext('2d');
+img.addEventListener('mousemove',e=>{ const s=1920/img.clientWidth, x=e.offsetX*s, y=e.offsetY*s;
+  z2.imageSmoothingEnabled=false; z2.fillStyle='#000'; z2.fillRect(0,0,420,420);
+  z2.drawImage(img,x-70,y-70,140,140,0,0,420,420); z2.strokeStyle='#ffd400'; z2.strokeRect(195,195,30,30); });
 window.addEventListener('resize',()=>{ if(i<list.length) place(); });
 load();
 </script></body></html>"""
