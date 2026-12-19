@@ -61,3 +61,7 @@ design/versions/
 
 # iPhone app
 !mobile/assets/*.png
+
+# third-party ball tracker (own license, weights) and exam answer keys
+/Training/ext/
+/Training/exam_points/
