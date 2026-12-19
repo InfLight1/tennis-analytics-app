@@ -224,13 +224,22 @@ def with_extra(dets, extra, use_motion=True, use_zoom=True, r=8):
 
 
 def is_sure(r, fps):
-    """Sure enough to train on without a person: the ball sits on a smooth path through all but one frame of
+    """Baseline for extending paths. The ball sits on a smooth path through all but one frame of
     the short look, the model is fairly confident along it (average 0.5), and over the long look it travels
-    at least 80 px (a ball in play, not one in a hand). Measured Dec 12: 53 of 54 right on the day/evening
-    test videos; 16-17 of 17 by eye on an unlabeled training video."""
+    at least 80 px. Use training_sure for the stricter training decision."""
     k = k_for(fps)
     return (r["state"] == "BALL" and r["support"] >= 2 * k and r["score"] >= 0.5 * 2 * k
             and r.get("travel", 0) >= 80)
+
+
+def training_sure(r, fps):
+    """Require direct model evidence in all but one sample and twice the travel.
+
+    Motion blobs and gap fills can support a path without proving ball identity.
+    Still requires a separate human check on each new training video.
+    """
+    return (bool(r.get("box")) and not r.get("fill_sure") and is_sure(r, fps)
+            and r.get("model_pts", 0) >= 2 * k_for(fps) and r["travel"] >= 160)
 
 
 LONG_SEC = 0.5             # long look either side, to see how far the ball travels

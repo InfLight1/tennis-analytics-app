@@ -44,7 +44,7 @@ def run(cands_path, players_path, matrix_path, gt_path, frame_height,
     players = players[players["frame"] <= max_frame]
     total = max_frame + 1
 
-    ball_rows = pd.DataFrame(ball_linker.link_ball_detections(cands, total))
+    ball_rows = pd.DataFrame(ball_linker.link_ball_detections(cands, total, frame_w=round(frame_height * 16 / 9)))
     raw = pd.concat([ball_rows, players], ignore_index=True).sort_values(["frame", "type"])
     raw_path = os.path.join(out_dir, "raw_detection.csv")
     raw[["frame", "type", "track_id", "pixel_x", "pixel_y", "x1", "y1", "x2", "y2",
@@ -57,7 +57,7 @@ def run(cands_path, players_path, matrix_path, gt_path, frame_height,
     if sound_video:
         import sound_hits
         sound = sound_hits.video_sound_frames(sound_video, config.TRACKER_FRAME_RATE)
-    analysis.run_analysis(match_path, output_path=events_path, sound_frames=sound)
+    analysis.run_analysis(match_path, output_path=events_path, sound_frames=sound, frame_height=frame_height)
 
     res = evaluate_events.evaluate(events_path, gt_path, verbose=verbose)
     evaluate_events.print_summary(events_path, res)

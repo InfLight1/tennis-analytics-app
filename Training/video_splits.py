@@ -1,0 +1,37 @@
+"""One list of reserved sources for training, grading and final evaluation."""
+from pathlib import Path
+import re
+
+DEVELOPMENT = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
+EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "night"}
+RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT)
+
+
+def training_video(vid):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid.casefold() in {v.casefold() for v in RESERVED}:
+        raise ValueError(f"{vid!r} is reserved or not a full training video ID")
+    return vid
+
+
+def check_names(paths):
+    """Catches prefixed crops and oversampled repeats as well as original names."""
+    for path in paths:
+        if any(vid.casefold() in Path(path).name.casefold() for vid in RESERVED):
+            raise ValueError(f"Reserved source in training data: {path}")
+
+
+def audit(dataset):
+    """Check both splits by source name, without opening any exam footage."""
+    for split in ("train", "valid"):
+        images = list((Path(dataset) / split / "images").glob("*.*"))
+        if not images:
+            raise ValueError(f"Missing images in {dataset}/{split}")
+        check_names(images)
+        check_names((Path(dataset) / split / "labels").glob("*.txt"))
+        print(f"{dataset}/{split}: {len(images)} images, no reserved IDs in filenames")
+
+
+if __name__ == "__main__":
+    import sys
+    for folder in sys.argv[1:] or sorted(Path("Training/datasets").glob("ball_*")):
+        audit(folder)

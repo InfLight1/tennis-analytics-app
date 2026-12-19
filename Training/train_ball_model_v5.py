@@ -3,7 +3,8 @@
 # If Windows restarts mid-run: `python Training/train_ball_model_v5.py resume` carries on from last.pt.
 import sys
 
-from ultralytics import YOLO
+from pathlib import Path
+from label_quality import require_approved
 
 ROOT = r"C:\Users\rudra\Downloads\Projects\Tennis Performance App"
 DATA = ROOT + r"\Training\datasets\ball_v5\data.yaml"
@@ -11,6 +12,8 @@ START = ROOT + r"\runs\detect\tennis_ball_v4\weights\best.pt"
 LAST = ROOT + r"\runs\detect\tennis_ball_v5\weights\last.pt"
 
 if __name__ == "__main__":
+    require_approved(Path(DATA).parent)
+    from ultralytics import YOLO
     if sys.argv[1:] == ["resume"]:
         m = YOLO(LAST)
         m.train(resume=True)

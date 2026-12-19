@@ -26,7 +26,7 @@ from motion_frames import motion_image, step_of  # noqa: E402
 
 SRC = "Training/datasets/ball_v5"
 OUT = "Training/datasets/ball_m1"
-SKIP = {"YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE", "b0zYvD-8PjY", "FCoNsT2hgeY", "mzwn-XM7fS8"}
+from video_splits import RESERVED as SKIP, audit
 EMPTY_DIR = "Training/empty_courts"
 EMPTY_EVERY_S = {"8Uq-83eF6M0": 1.0, "9Qo2PoOCU6A": 1.0, "zWQs7kTKcEY": 3.0}   # zWQs is one still shot: fewer samples
 JPG = [cv2.IMWRITE_JPEG_QUALITY, 94, cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
@@ -178,4 +178,7 @@ from make_extra_review import approved  # noqa: E402
 EXTRA = approved()
 
 if __name__ == "__main__":
+    audit(SRC)
+    if "--labels-only" in sys.argv:
+        audit(OUT)
     labels_only() if "--labels-only" in sys.argv else main()

@@ -30,7 +30,7 @@ def far_boxes(m, fr, H):
     return [(b[0] + x0, b[1] + y0, c) for b, c in zip(r.boxes.xywh.cpu().numpy().tolist(), r.boxes.conf.cpu().numpy().tolist())]
 
 
-EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "night"}
+from video_splits import EXAM_LIGHT
 
 
 def load_exam():

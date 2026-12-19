@@ -2,7 +2,7 @@
 
 Picks short clips spread over the video, finds ball candidates in every frame of each clip (ball model on the
 whole frame, ball model on the far court zoomed in, motion blobs), then labels every few frames:
-  sure   -> straight into training (Training/auto_labels/<vid>/sure/)
+  sure   -> candidates for a 50-label review (Training/auto_labels/<vid>/sure/)
   review -> a person says yes/no in review_labels.py (Training/auto_labels/<vid>/review/)
 Balanced: far-side and model-missed frames are kept; easy near-side frames are capped.
 
@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import auto_label as al  # noqa: E402
 
 OUT = "Training/auto_labels"
-NEVER = {"YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE"}     # test set: never training data
+from video_splits import training_video
 EASY_PER_HARD = 1.0       # at most this many easy (near side, model already finds it) sure labels per hard one
 PER_CLIP = {"sure": 4, "review": 2}   # frames in one clip look alike: spread picks over clips, not within one
 
@@ -88,8 +88,10 @@ def main():
     ap.add_argument("vid"); ap.add_argument("--clips", type=int, default=120); ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--near-only", action="store_true")
     a = ap.parse_args()
-    if a.vid in NEVER:
-        sys.exit(f"{a.vid} is a test video: never auto-label it for training")
+    try:
+        training_video(a.vid)
+    except ValueError as exc:
+        ap.error(str(exc))
     from ultralytics import YOLO
     model = YOLO(al.MODEL)
     video = glob.glob(f"Training/online_videos/{a.vid}*.mp4")[0]
@@ -123,7 +125,7 @@ def main():
             model_found = any(math.hypot(d[0] - box[0], d[1] - box[1]) < 12 for d in hi)
             side = half_of(H, box[0], box[1])
             hard = side == "far" or not model_found
-            sure = al.is_sure(r, fps)
+            sure = al.training_sure(r, fps)
             clip_found.append(("sure" if sure else "review", hard, f"{a.vid}_f{fn:06d}", frames[fn], box,
                           {"side": side, "model_found": model_found, "fill": bool(r.get("fill_sure")),
                            "travel": r.get("travel", 0)}))

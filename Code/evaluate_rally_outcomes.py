@@ -8,17 +8,12 @@ by modal_app.run_cpu_pipeline_remote / run_real_report.py). Outcomes are
 recomputed with rally_outcomes.rally_outcomes() so this always measures
 the current code.
 
-Each labeled point is matched to the pipeline rallies overlapping it
-(+/- SLACK frames); the rally with the most overlap is "its" rally. Reports:
-  found        labeled points with any overlapping pipeline rally
-  fragmented   labeled points split across >1 pipeline rally
-  decided      found points whose rally got a winner (not ambiguous/no-hit)
-  winner OK    decided points with the right winner (near/far)
-  ending OK    decided points with the right ending (winner/net/long/wide)
-  server OK    found points whose first hit side = labeled server
-  END-TO-END   points with the right winner / ALL labeled points
-               (the number the diagnosis actually depends on)
-
+Match attempts to predicted rallies once each, in order, by time alone. Label
+each attempt with a unique point_id (the historical column name). For new
+labels, include serve_number 1 or 2 and use ending first_fault (winner blank),
+double_fault, net, out or winner. Legacy files infer faults for diagnostics.
+Use --interval START END only for an exhaustively labeled range, including
+dead time. Only such ranges can measure extra points.
 Usage:
   python evaluate_rally_outcomes.py <rally_events_resolved.csv> [ground_truth_points.csv] [-v]
 """
@@ -69,77 +64,158 @@ def gt_first_serve_faults(gt, fps=None):
     return dict(zip(g["point_id"], first))
 
 
-def evaluate(events_path, gt_path=DEFAULT_GT, verbose=False):
-    gt = pd.read_csv(gt_path)
-    first_fault = gt_first_serve_faults(gt) if rally_outcomes.TWO_SERVES else {}
-    ev = pd.read_csv(events_path)
-    out = rally_outcomes.rally_outcomes(ev)
-    spans = ev.groupby("rally_id").agg(start=("frame", "min"), end=("frame", "max")).reset_index()
-    out = out.merge(spans, on="rally_id")
+def _align(attempts, rallies):
+    """Order-preserving one-to-one alignment. No outcomes used in matching."""
+    n, m = len(attempts), len(rallies)
+    # Lexicographic priority: matched attempts, overlap, endpoint proximity.
+    prev = [(0, 0, 0)] * (m + 1)
+    moves = [bytearray(m + 1) for _ in range(n + 1)]
+    counts = [0] * n
+    for i, p in enumerate(attempts, 1):
+        row = [(0, 0, 0)]
+        for j, r in enumerate(rallies, 1):
+            best, move = (prev[j], 1) if prev[j] > row[-1] else (row[-1], 2)
+            overlap = min(p.end_frame, r.end_frame) - max(p.start_frame, r.start_frame)
+            if overlap >= -SLACK:
+                counts[i-1] += 1
+                matched, frames, distance = prev[j-1]
+                pair = (matched+1, frames+overlap,
+                        distance-abs(p.start_frame-r.start_frame)-abs(p.end_frame-r.end_frame))
+                if pair > best:
+                    best, move = pair, 3
+            moves[i][j] = move
+            row.append(best)
+        prev = row
+    matches = {}
+    while n and m:
+        move = moves[n][m]
+        if move == 3:
+            matches[n-1] = rallies[m-1]
+        n -= int(move != 2)
+        m -= int(move != 1)
+    return matches, counts
 
+
+def _ending(value):
+    return "out" if value in ("wide", "long") else value
+
+
+def _labels(gt):
+    gt = gt.sort_values("start_frame").reset_index(drop=True)
+    if gt.empty or gt.point_id.isna().any() or gt.point_id.duplicated().any():
+        raise ValueError("Expected one unique point_id per serve attempt")
+    if gt[["start_frame", "end_frame"]].isna().any().any() or (gt.end_frame < gt.start_frame).any():
+        raise ValueError("Invalid annotation interval")
+    if "check" in gt and not gt.check.fillna("").astype(str).str.strip().str.lower().eq("ok").all():
+        raise ValueError("Unchecked serve attempts cannot be scored")
+    if (gt.start_frame < 0).any() or (gt.start_frame <= gt.end_frame.shift()).any():
+        raise ValueError("Serve attempts must have nonnegative frames and cannot overlap")
+    explicit = "serve_number" in gt
+    if explicit:
+        if not gt.serve_number.isin([1, 2]).all():
+            raise ValueError("Every serve_number must be 1 or 2")
+        first = gt.ending.eq("first_fault")
+        second = gt.serve_number.eq(2)
+        if (first & (second | gt.winner.notna())).any():
+            raise ValueError("A first fault awards no winner and requires serve_number 1")
+        if not second.equals(first.shift(1, fill_value=False)) or (second & gt.server.ne(gt.server.shift())).any():
+            raise ValueError("Each first fault needs a second serve from the same server")
+        if (gt.ending.eq("double_fault") & (~second | gt.winner.eq(gt.server))).any():
+            raise ValueError("A double fault awards the receiver the second serve")
+    else:
+        if gt.ending.isin(["first_fault", "double_fault"]).any():
+            raise ValueError("Add serve_number for explicit fault labels")
+        faults = gt_first_serve_faults(gt) if rally_outcomes.TWO_SERVES else {}
+        first = gt.point_id.map(faults).eq(True)
+    if not gt.server.isin(["near", "far"]).all() or not gt.winner[~first].isin(["near", "far"]).all():
+        raise ValueError("Confirm server and completed-point winner before scoring")
+    if not gt.ending.isin(["first_fault", "double_fault", "net", "long", "wide", "out", "winner", "other"]).all():
+        raise ValueError("Unexpected point ending")
+    return gt.assign(first_fault=first), explicit
+
+
+def _decided(r):
+    """Match the scoreboard even when only one side of an outcome was resolved."""
+    return r is not None and {r.winner, r.loser} == {"near", "far"}
+
+
+def score_outcomes(gt, out, interval=None):
+    gt, explicit = _labels(gt)
+    rallies = [] if out.empty else [
+        r for r in out.sort_values("start_frame").itertuples()
+        if r.reason not in ("no_hit_detected", "between_points")]
+    if interval is not None:
+        start, end = interval
+        if start > gt.start_frame.min() or end < gt.end_frame.max():
+            raise ValueError("Complete interval must contain all labels")
+        rallies = [r for r in rallies if start <= r.start_frame <= end]
+    attempts = list(gt.itertuples())
+    matched, counts = _align(attempts, rallies)
     rows = []
-    for p in gt.itertuples():
-        lo, hi = p.start_frame - SLACK, p.end_frame + SLACK
-        ov = out[(out["end"] >= lo) & (out["start"] <= hi)].copy()
-        ov["overlap"] = ov.apply(lambda r: min(r["end"], hi) - max(r["start"], lo), axis=1)
-        real = ov[ov["reason"] != "no_hit_detected"]
-        best = (real if len(real) else ov).sort_values("overlap", ascending=False).head(1)
-        r = best.iloc[0] if len(best) else None
-        decided = r is not None and r["reason"] in ("opponent_no_return", "opponent_error") \
-            and r["winner"] in ("near", "far")
-        is_first = bool(first_fault.get(p.point_id, False))
+    for i, p in enumerate(attempts):
+        r = matched.get(i)
+        decided = _decided(r)
+        called_fault = r is not None and r.reason in ("first_serve_fault", "serve_fault_unconfirmed")
+        ending = _ending(_pipeline_ending(r._asdict())) if r else None
+        if explicit and decided and r.serve_fault and r.loser == r.server:
+            ending = "double_fault"
         rows.append({
             "point": p.point_id, "frames": f"{p.start_frame}-{p.end_frame}",
-            "gt_server": p.server, "gt_winner": p.winner, "gt_ending": p.ending,
-            "found": r is not None, "n_rallies": len(real),
-            "rally": None if r is None else int(r["rally_id"]),
-            "reason": None if r is None else r["reason"],
-            "server": None if r is None else r["server"],
-            "winner": None if r is None else r["winner"],
-            "ending": None if r is None else _pipeline_ending(r),
-            "decided": decided,
-            "gt_first_fault": is_first,
+            "gt_server": p.server, "gt_winner": p.winner, "gt_ending": _ending(p.ending),
+            "found": r is not None and not called_fault, "n_rallies": counts[i],
+            "rally": None if r is None else int(r.rally_id),
+            "reason": None if r is None else r.reason, "server": None if r is None else r.server,
+            "winner": r.winner if decided else None, "ending": ending,
+            "decided": decided, "gt_first_fault": p.first_fault,
+            "fault_ok": p.first_fault and r is not None and r.reason == "first_serve_fault",
+            "winner_ok": not p.first_fault and decided and r.winner == p.winner,
+            "ending_ok": not p.first_fault and decided and ending == _ending(p.ending),
+            "server_ok": r is not None and r.server == p.server,
         })
     df = pd.DataFrame(rows)
-    # A labeled first-serve fault is right when the pipeline also calls it a
-    # first-serve fault (no point awarded); anything else needs the winner.
-    pipe_first = df["reason"].isin(["first_serve_fault", "serve_fault_unconfirmed"])
-    df["decided"] = df["decided"] | pipe_first
-    df["winner_ok"] = (df["gt_first_fault"] & pipe_first) | \
-        (~df["gt_first_fault"] & ~pipe_first & df["decided"] & (df["winner"] == df["gt_winner"]))
-    df["ending_ok"] = df["decided"] & (df["ending"] == df["gt_ending"])
-    df["server_ok"] = df["found"] & (df["server"] == df["gt_server"])
-
-    n = len(df)
-    found, dec = df["found"].sum(), df["decided"].sum()
-    known_end = df["decided"] & (df["gt_ending"] != "other")
-
-    def pct(a, b):
-        return f"{a}/{b} ({100 * a / b:.0f}%)" if b else f"{a}/0"
-
-    print(f"Rally outcomes vs {Path(gt_path).name} ({n} labeled points)")
-    print(f"  found        {pct(found, n)}")
-    print(f"  fragmented   {pct(int((df['n_rallies'] > 1).sum()), int(found))}")
-    print(f"  decided      {pct(int(dec), int(found))}   (rest: ambiguous / no hit / unknown opponent)")
-    print(f"  winner OK    {pct(int(df['winner_ok'].sum()), int(dec))}")
-    print(f"  ending OK    {pct(int((df['ending_ok'] & known_end).sum()), int(known_end.sum()))}")
-    print(f"  server OK    {pct(int(df['server_ok'].sum()), int(found))}")
-    print(f"  END-TO-END   {pct(int(df['winner_ok'].sum()), n)}  <- points the diagnosis gets right")
-    if first_fault:
-        nf = int(df["gt_first_fault"].sum())
-        print(f"    of which   first-serve faults {pct(int((df['winner_ok'] & df['gt_first_fault']).sum()), nf)}, "
-              f"real points {pct(int((df['winner_ok'] & ~df['gt_first_fault']).sum()), n - nf)}")
-    if verbose:
-        print()
-        print(df[["point", "frames", "gt_server", "gt_winner", "gt_ending", "gt_first_fault", "rally", "n_rallies",
-                  "reason", "server", "winner", "ending"]].to_string(index=False))
+    df.attrs["explicit_serves"] = explicit
+    if interval is not None:
+        awarded = {r.rally_id for r in rallies if _decided(r)}
+        real = set(df.loc[~df.gt_first_fault & df.decided, "rally"])
+        df.attrs.update(extra_points=len(awarded - real), awarded=len(awarded))
     return df
 
 
+def evaluate(events_path, gt_path=DEFAULT_GT, verbose=False, interval=None, fps=None):
+    ev = pd.read_csv(events_path)
+    out = rally_outcomes.rally_outcomes(ev, fps=fps or rally_outcomes.config.TRACKER_FRAME_RATE)
+    df = score_outcomes(pd.read_csv(gt_path), out, interval)
+    points = df[~df.gt_first_fault]
+    n = len(points)
+    known = points.gt_ending != "other"
+
+    def pct(a, b):
+        return f"{a}/{b} ({100*a/b:.1f}%)" if b else "unmeasured"
+
+    print(f"Rally outcomes vs {Path(gt_path).name} ({len(df)} attempts, {n} points)")
+    if not df.attrs["explicit_serves"]:
+        print("  DEVELOPMENT ONLY: first faults inferred. Double faults need explicit labels.")
+    print("  first faults", pct(df.fault_ok.sum(), df.gt_first_fault.sum()))
+    print("  found       ", pct(points.found.sum(), n))
+    print("  decided     ", pct(points.decided.sum(), n))
+    print("  winner OK   ", pct(points.winner_ok.sum(), points.decided.sum()), "among calls")
+    print("  ending OK   " if df.attrs["explicit_serves"] else "  legacy endings (net/out/winner)",
+          pct(points.ending_ok[known].sum(), known.sum()), f"({(~known).sum()} unknown truth)")
+    print("  server OK   ", pct(points.server_ok.sum(), n))
+    print("  END-TO-END  ", pct(points.winner_ok.sum(), n), "point winners")
+    if interval is not None:
+        print("  extra points", pct(df.attrs["extra_points"], df.attrs["awarded"]))
+    else:
+        print("  extra points unmeasured (no exhaustive interval supplied)")
+    if verbose:
+        print(df.to_string(index=False))
+    return df
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("events")
     ap.add_argument("gt", nargs="?", default=str(DEFAULT_GT))
     ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--interval", type=int, nargs=2, metavar=("START", "END"),
+                    help="inclusive, exhaustively reviewed frame range")
     a = ap.parse_args()
-    evaluate(a.events, a.gt, a.verbose)
+    evaluate(a.events, a.gt, a.verbose, a.interval)

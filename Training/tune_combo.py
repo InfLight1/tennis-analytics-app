@@ -2,7 +2,7 @@
 ball-linker settings. Uses the cached boxes from app_view_eval.py --test. Tune here, never on the exam.
 Usage: python Training/tune_combo.py <tag>[+<tag2>] [--exam <conf_min> <min_track_points> <max_gap>]
   --exam: score one chosen setting on the exam once (final check, no tuning)."""
-import itertools, json, os, sys
+import itertools, os, sys
 
 import pandas as pd
 
@@ -14,8 +14,8 @@ from grade_auto_label import load_truth  # noqa: E402
 GRID = {"conf_min": [0.1, 0.15, 0.25, 0.35], "min_track_points": [3, 4, 6], "max_gap": [4, 8, 12]}
 
 
-def pooled(tags, vid):
-    return pd.concat([pd.read_csv(f"{e.CACHE}/cands/{t}__{vid}.csv") for t in tags], ignore_index=True)
+def pooled(tags, vid, meta):
+    return pd.concat([e.cached(t, vid, meta) for t in tags], ignore_index=True)
 
 
 def totals(st):
@@ -30,8 +30,9 @@ def main():
     truth = {}
     for (v, fn), t in (load_exam() if exam else load_truth("Training/roboflow_exports/v5")).items():
         truth.setdefault(v, {})[fn] = t
-    cands = {v: pooled(tags, v) for v in truth}
-    fps = {v: json.load(open(f"{e.CACHE}/windows/{v}.json"))["fps"] for v in truth}
+    meta = {v: e.build_windows(v, truth[v]) for v in truth}
+    cands = {v: pooled(tags, v, meta[v]) for v in truth}
+    fps = {v: e.eval_fps(meta[v]["fps"]) for v in truth}
     if exam:
         i = sys.argv.index("--exam")
         kw = dict(zip(GRID, [float(sys.argv[i + 1]), int(sys.argv[i + 2]), int(sys.argv[i + 3])]))

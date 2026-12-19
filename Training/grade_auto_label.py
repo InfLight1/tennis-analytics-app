@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 import auto_label as al  # noqa: E402
 
-TEST_VIDEOS = ["YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE"]
+from video_splits import DEVELOPMENT as TEST_VIDEOS
 LOCAL = "Training/batch_online_test"
 OLD_PRELABEL_CONF = 0.25   # make_label_batch.py --conf default
 

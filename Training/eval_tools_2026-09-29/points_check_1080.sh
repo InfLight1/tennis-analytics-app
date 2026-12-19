@@ -1,12 +1,12 @@
 # usage: points_check_1080.sh <weights.pt> <tag> [motion]  -> like points_check.sh, but every frame is shrunk to 1080p first and the
-# ball model runs at imgsz 1280 (or $IMGSZ) (the 1080p filming plan, Dec 14); "motion" feeds the motion model three moments per picture.
+# ball model runs at imgsz 1920 (or $IMGSZ). "motion" feeds the motion model three moments per picture.
 # Coordinates go back to the video's 4K pixels, so the linker and point rules run unchanged.
-set -e
+set -eo pipefail
 SP="$(cd "$(dirname "$0")" && pwd)"; W="$1"; TAG="$2"; M=""
 [ "$3" = "motion" ] && M="--motion"
 cd "$SP/../../Code"
 export PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1; PY=../.venv/Scripts/python.exe
-A="--width 1920 --imgsz ${IMGSZ:-1280} --half $M"
+A="--width 1920 --imgsz ${IMGSZ:-1920} --half $M"
 Z2=""; Z1=""
 if [ -n "$ZOOM" ]; then   # ZOOM=1: also the far-court zoom pass (crop blown up to BALL_FAR_ZOOM_IMGSZ)
   Z2="--far-zoom-matrix ../Diagnostics/perspective_matrix_76a383379d90_auto.npy"

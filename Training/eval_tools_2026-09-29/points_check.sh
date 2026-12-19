@@ -1,6 +1,6 @@
 # usage: points_check.sh <weights.pt> <tag> [zoom | split <far.pt> | hybrid <far.pt>]  -> dumps the 3 clips with that ball model
-# (zoom: plus the far-court zoom pass; split: <far.pt> alone covers the far court; hybrid: <far.pt> adds far-court boxes), then score_all.sh. Today's model (v1) scores 18/20 offline.
-set -e
+# (zoom: plus the far-court zoom pass; split: <far.pt> alone covers the far court; hybrid: <far.pt> adds far-court boxes), then score_all.sh.
+set -eo pipefail
 SP="$(cd "$(dirname "$0")" && pwd)"; W="$1"; TAG="$2"
 cd "$SP/../../Code"
 export PYTHONIOENCODING=utf-8 PYTHONUNBUFFERED=1; PY=../.venv/Scripts/python.exe

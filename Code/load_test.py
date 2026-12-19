@@ -1,6 +1,9 @@
 """
 load_test.py
 
+Legacy passcode-only exercise. For the current signed-in flow including local
+assembly and synthetic reports, use python Code/test_team_recording.py --players 30.
+
 Team load test (2026-10-29): N players use Record match at the same moment
 against one web server: start a recording, send the court picture, mark the
 court, then stream video pieces (3 at a time, like the page) as if filming.

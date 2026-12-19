@@ -1,5 +1,5 @@
 """Training set v5 = old hand-labeled San Ramon data (Roboflow v5 train/valid) + auto-labels from online matches
-(sure/ straight in, reviewed/ = the ones Rudra said yes to, sure_near/ = extra near-side balls) + far-court
+(sure/ and sure_near/ after a passing spot check, reviewed/ = human approvals) + far-court
 close-ups cut from those auto frames. Test videos are never included.
 
 Balanced (Rudra, Dec 13): day / evening / night within LIGHT_RATIO of each other, near and far balls within
@@ -30,7 +30,9 @@ DAY = {"hjDXclS8FCo", "oKb5BrB7vNg", "lUI09mQGEdA", "-U3hxOdgGVk", "5lNqTW9qFqs"
 EVENING = {"XD7pOGqj5AI"}
 NIGHT = {"mqlqrA7Vk7Q", "FHKh3CLIxMA"}
 DUSK = {"uyj3iAuMBCU", "s-hWMPjn2mc"}   # starts in low sun, ends under lights: split by how bright the sky is
-TEST = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
+from video_splits import RESERVED as TEST, check_names, training_video
+from label_quality import status, rejected_frames
+from pathlib import Path
 
 
 def label_of(img):
@@ -133,10 +135,24 @@ def main():
         vid = os.path.basename(os.path.normpath(vid_dir))
         if vid.startswith("_") or vid in TEST:
             continue
+        training_video(vid)
+        if any((Path(vid_dir) / pool).exists() for pool in ("sure", "sure_near")):
+            state, reason = status(Path(vid_dir))
+            print(vid, state, reason)
+            if state == "fail":
+                continue
+            if state != "pass" and not dry:
+                raise ValueError(f"{vid}: training check {state}. {reason}")
         H = courts[vid]["H"]
+        rejected = rejected_frames(vid)
         for src in ("sure", "reviewed", "sure_near"):
             for img in glob.glob(f"{vid_dir}{src}/images/*.jpg"):
+                if Path(img).stem in rejected:
+                    continue
                 frames.append({"img": img, "vid": vid, "src": src, "H": H, "light": light_of(vid, img), "side": side_of(img, H)})
+    check_names(f["img"] for f in frames)
+    for split in ("train", "valid"):
+        check_names(glob.glob(f"{OLD}/{split}/images/*.jpg"))
     groups = collections.defaultdict(list)
     for f in frames:
         groups[(f["light"], f["side"])].append(f)
@@ -154,7 +170,10 @@ def main():
     n_old = {s: len(glob.glob(f"{OLD}/{s}/images/*.jpg")) for s in ("train", "valid")}
     print(f"old San Ramon set (day, hand-labeled, kept whole): {n_old}")
     if dry:
+        print("Preview only. Includes unchecked pools, excludes failed videos.")
         return
+    if not frames:
+        raise ValueError("No approved frames available. Keeping existing dataset.")
     if os.path.exists(OUT):
         shutil.rmtree(OUT)
     for s in ("train", "valid"):

@@ -26,6 +26,8 @@ def main():
     ap.add_argument("--players", required=True)
     ap.add_argument("--matrix", required=True)
     ap.add_argument("--frame-height", type=int, required=True)
+    ap.add_argument("--frame-width", type=int, help="Width of the candidate coordinate space (default 16:9)")
+    ap.add_argument("--match-type", choices=("singles", "doubles"), default="singles")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--gt", help="optional event ground truth to score")
     ap.add_argument("--gt-points", help="optional ground_truth_points.csv to score outcomes")
@@ -36,6 +38,7 @@ def main():
     a = ap.parse_args()
 
     config.FRAME_HEIGHT = a.frame_height
+    config.MATCH_TYPE = a.match_type
     import analysis, detection_merge, transform, shot_type, player_identity, rally_outcomes, scoring, report
     analysis = importlib.reload(analysis)
 
@@ -48,19 +51,20 @@ def main():
     cands = pd.read_csv(a.cands)
     players = pd.read_csv(a.players)
     total = int(max(cands["frame"].max(), players["frame"].max())) + 1
-    detection_merge.merge_and_link([(cands.to_dict("records"), players.to_dict("records"))], total, P["raw"])
+    detection_merge.merge_and_link([(cands.to_dict("records"), players.to_dict("records"))], total, P["raw"],
+                                   frame_w=a.frame_width or round(a.frame_height * 16 / 9))
     transform.interpolate_and_transform(P["raw"], a.matrix, P["match"])
     sound = None
     if a.sound_video:
         import sound_hits
         sound = sound_hits.video_sound_frames(a.sound_video, a.fps or config.TRACKER_FRAME_RATE)
-    analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound)
+    analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound, frame_height=a.frame_height)
 
     classified = shot_type.classify_shot_types(pd.read_csv(P["events"]))
     labels, qa = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
     resolved = player_identity.relabel_events_to_near_far(classified, labels)
     resolved.to_csv(P["resolved"], index=False)
-    outcomes = rally_outcomes.rally_outcomes(resolved)
+    outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE)
     swaps = None
     if a.video:
         import player_appearance
@@ -76,7 +80,7 @@ def main():
     names = dict(zip(player_profile.PLAYERS, [n.strip() for n in a.names.split(",")])) if a.names else {}
     profile = player_profile.build_profiles(resolved, pd.read_csv(P["match"]), names, swaps, fps=a.fps)
     with open(os.path.join(a.out_dir, "profile.json"), "w", encoding="utf-8") as f:
-        json.dump(profile, f, indent=2, default=str)
+        json.dump(profile, f, indent=2, default=str, allow_nan=False)
 
     print("\n=== PIPELINE HEALTH ===")
     print(f"identity resolved: {len(labels)}/{len(qa)} rallies")
@@ -88,7 +92,7 @@ def main():
         evaluate_events.print_summary("events vs " + os.path.basename(a.gt), evaluate_events.evaluate(P["stable"], a.gt))
     if a.gt_points:
         import evaluate_rally_outcomes
-        evaluate_rally_outcomes.evaluate(P["resolved"], a.gt_points)
+        evaluate_rally_outcomes.evaluate(P["resolved"], a.gt_points, fps=a.fps)
     print(f"\nReport: {P['rt']}")
 
 
