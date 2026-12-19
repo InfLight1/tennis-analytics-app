@@ -1,0 +1,26 @@
+// Run with node Code/test_record_resume.js. No camera or network required.
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const assert = require("node:assert/strict");
+const src = fs.readFileSync(path.join(__dirname, "../web_assets/record_match.js"), "utf8");
+const begin = src.indexOf("function recoverRecording(");
+const end = src.indexOf("async function checkUnsent()", begin);
+assert.ok(begin >= 0 && end > begin);
+const recover = vm.runInNewContext("(" + src.slice(begin, end) + ")");
+const stored = {jobId:"j", pieces:4, size:120, sentBytes:60, sentCount:2};
+const b = i => ({i, size:30});
+assert.equal(recover(stored, [b(0), b(2)]).sentCount, 2);
+assert.equal(recover(stored, [b(2)]), null);
+assert.equal(recover(stored, [b(2)], [0, 1]), null);
+assert.equal(recover(stored, [b(2)], [0, 1, 2]), null);
+assert.equal(recover(stored, [b(2)], [0, 1, 3]).sentBytes, 90);
+assert.equal(recover(stored, [b(2)], [0, 1, 2, 3]).sentCount, 3);
+assert.equal(recover(stored, [b(2), b(2)]), null);
+assert.equal(recover(stored, [b(1), {i:3, size:0}]), null);
+assert.equal(recover(stored, [b(2), b(3), b(4)]).size, 150);
+assert.equal(recover(stored, [], [0, 1, 2, 3]).sentCount, 4);
+assert.equal(recover(stored, [], [0, 1, 2, 3, 4]), null);
+assert.equal(recover({...stored, size:0, pieces:0, sentCount:0, sentBytes:0}, [b(0)]).size, 30);
+assert.equal(stored.pieces, 4);
+console.log("PASS interrupted uploads, missing tail, duplicate pieces, stale counts and first piece");

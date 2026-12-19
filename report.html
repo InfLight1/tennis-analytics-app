@@ -401,7 +401,26 @@ details.fold > summary svg { color: var(--muted); }
 .poster video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none}
 .poster span{position:absolute;left:50%;top:50%;width:72px;height:72px;margin:-36px 0 0 -36px;border-radius:50%;background:#fff;color:#0F1A14;display:grid;place-items:center;box-shadow:0 6px 20px rgba(0,0,0,.35)}
 .poster svg{width:26px;height:26px;margin-left:4px}
-body.watching .poster{display:none}
+body.watching:not(.reviewing) .poster{display:none}
+#reviewSlot:not(:empty){max-width:780px;margin-top:var(--space-4)}
+#reviewSlot{scroll-margin-top:var(--space-5)}
+.call-panel{max-width:780px;margin:var(--space-3) 0 var(--space-5);padding:var(--space-4);background:var(--tile-2);border-radius:var(--r-box)}
+.call-panel label{display:grid;gap:var(--space-1);min-width:0;font-weight:600;font-size:var(--text-sm)}
+.call-panel select{display:block;min-height:44px;width:100%;min-width:0;padding:0 var(--space-2);color:var(--ink);background:var(--tile);border:1px solid var(--line-strong);border-radius:var(--radius-sm);font:500 1rem var(--sys)}
+.call-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:var(--space-3);margin-top:var(--space-3)}
+.call-panel .btn{min-height:44px}
+.call-panel .btn--ball{background:var(--ball);color:var(--ball-ink)}
+.call-panel .btn:disabled{opacity:.65;cursor:wait}
+.call-panel .muted{font-size:var(--text-sm)}
+.call-feedback:not(:empty){padding:var(--space-3);margin-bottom:var(--space-3);border-left:4px solid var(--grass);background:var(--tint-court)}
+.call-feedback.problem{border-color:var(--lost);background:var(--lost-soft)}
+.call-feedback button{display:block;margin-top:var(--space-2)}
+#reviewSlot .w-bar{flex-wrap:wrap;justify-content:center;padding:var(--space-2)}
+#reviewSlot .w-title{flex-basis:100%;order:-1;text-align:center}
+#reviewSlot .w-btn,#reviewSlot .w-speed{min-height:44px}
+.review-actions{display:flex;gap:var(--space-2);flex-wrap:wrap;margin:var(--space-4) 0}
+.review-actions .watch-all{min-height:44px;line-height:1.25}
+.review-actions .watch-all[aria-pressed="true"]{background:var(--ball);color:var(--ink)}
 #watch{position:static;width:auto;border:1px solid var(--line);border-radius:var(--r-box);box-shadow:none;background:var(--tile-2)}
 .g-video .moments{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 0}
 .tbtn{min-height:44px;min-width:68px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--tile-2);color:var(--ink);font:700 1.1rem/1 var(--board);cursor:pointer}
@@ -623,6 +642,7 @@ async function load() {
 }
 
 function clock(sec) {
+  sec = Math.floor(sec);
   const h = Math.floor(sec / 3600), m = Math.floor(sec / 60) % 60, ss = String(sec % 60).padStart(2, "0");
   return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
@@ -686,10 +706,11 @@ function matchLine(P, ids) {
   const bits = [`Points won <b>${P[ids[0]].stats.points_won}–${P[ids[1]].stats.points_won}</b>`];
   const sets = (sc.completed_sets || []).map((s) => s.join("-")).join(", ");   // [player_1 games, player_2 games]
   if (sets) bits.push(`Sets <b>${esc(sets)}</b>`);
-  if (sc.match_winner && P[sc.match_winner]) bits.push(`<b>${esc(P[sc.match_winner].name)}</b> won`);
+  if (!m.partial && sc.match_winner && P[sc.match_winner]) bits.push(`<b>${esc(P[sc.match_winner].name)}</b> won`);
   if (m.length_s) bits.push(`<b>${Math.max(1, Math.round(m.length_s / 60))} min</b> of video`);
-  const c = DATA.coverage, found = c.rallies_detected - c.first_serve_faults - c.unconfirmed_serve_faults;
-  if (found > c.points_decided) bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called</a>`);
+  const c = DATA.coverage, found = possiblePoints(c);
+  if (m.partial) bits.unshift("<b>Partial recording</b>");
+  bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called${profile.review?.reviewed?.length ? " after review" : ""}</a>`);
   return bits.join(" · ");
 }
 
@@ -707,9 +728,8 @@ function statRows(s) {
       (p >= 65 ? "Reliable: most points start on a first serve." : p < 50 ? "Under half, so the opponent sees a lot of second serves." : "About half: every extra first serve in takes pressure off the second."));
   }
   if (sv.second_serves && sv.second_serves_in != null) {
-    const few = sv.first_serve_faults > sv.second_serves;
-    add(pct(sv.second_serve_in_pct), "Second serves in", `${sv.second_serves_in} of ${sv.second_serves} went in.${few ? " Small sample." : ""}`,
-      "Every miss here is a double fault." + (few ? ` The app only saw ${sv.second_serves} of the second serves after ${sv.first_serve_faults} missed first serves.` : ""));
+    add(pct(sv.second_serve_in_pct), "Second serves in", `${sv.second_serves_in} of ${sv.second_serves} tracked second serves went in.`,
+      sv.unconfirmed_serve_faults ? "Missed serves of uncertain order are excluded from both serve rates." : "");
   }
   if (sv.points_served) {
     const p = sv.service_points_won_pct;
@@ -729,15 +749,173 @@ function statsHtml(s, idp) {
   </section>`;
 }
 
-// How sure the app is: how many of the points it found it could call.
+// Coverage is observable in this report. Correctness requires independent labels.
+function possiblePoints(c) {
+  return c.possible_points ?? (c.rallies_detected - c.first_serve_faults - c.unconfirmed_serve_faults);
+}
+const REVIEW_GROUPS = {
+  uncalled: ["No winner called", "uncalled point"],
+  uncertain_serve: ["Uncertain serve", "uncertain serve"],
+  reviewed: ["Reviewed call", "reviewed clip"],
+  called: ["Point winner", "called point"],
+  first_fault: ["First serve fault", "first fault"]
+};
+const ENDINGS = {net:"Net error", wide:"Wide", long:"Long", out:"Out", winner:"Winner in rally",
+  ace:"Unreturned serve", first_fault:"First serve fault", double_fault:"Double fault", no_point:"Not a point"};
+function reviewGroup(id) {
+  let rows = profile.review?.[id];
+  if (!Object.hasOwn(REVIEW_GROUPS, id) || !Array.isArray(rows) || !rows.length) return null;
+  // Older reports could retain the name of a single resolved side.
+  if (id === "uncalled" || id === "uncertain_serve")
+    rows = rows.map(row => ({...row, winner:null, ending:null}));
+  return {id, rows, review: true, title: REVIEW_GROUPS[id][0],
+          moments: rows.map(r => r.moment), clips: rows.map(r => r.clip)};
+}
+function reviewButtons() {
+  if (!JOB) return "";
+  const buttons = Object.keys(REVIEW_GROUPS).map(id => {
+    const group = reviewGroup(id);
+    if (!group) return "";
+    const n = group.clips.length;
+    const label = REVIEW_GROUPS[id][1] + (n === 1 ? "" : "s");
+    return `<button type="button" class="watch-all" data-w="${id}" data-i="0" aria-controls="reviewSlot" aria-pressed="false">${PLAY_ICON} ${n} ${label}</button>`;
+  }).join("");
+  return buttons ? `<h3 class="sub-h">Review the calls</h3>
+    <div class="review-actions">${buttons}</div>
+    <div id="callFeedback" class="call-feedback" tabindex="-1" role="status"></div>
+    <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div>` : "";
+}
+function describeCall(row) {
+  if (row.after_match) return "After match end · excluded";
+  const result = ENDINGS[row.ending] || "Unconfirmed";
+  const winner = DATA.players[row.winner]?.name;
+  return winner ? `${winner} won · ${result}` : result;
+}
+let savingCall = false;
+function renderCallPanel() {
+  const panel = $("callPanel");
+  if (!panel) return;
+  const group = W.pat;
+  panel.classList.toggle("hidden", !group?.review);
+  if (!group?.review) { panel.replaceChildren(); return; }
+  const row = group.rows[W.i];
+  // Replaying the same clip should not reset a half-finished choice.
+  const key = group.id + "-" + W.i;
+  if (panel.dataset.key === key && panel.childElementCount) return;
+  panel.dataset.key = key;
+  const option = (value, label, selected) => `<option value="${esc(value)}"${value === selected ? " selected" : ""}>${esc(label)}</option>`;
+  const players = selected => option("", "Choose player", selected) +
+    ["player_1", "player_2"].map(id => option(id, DATA.players[id].name, selected)).join("");
+  const clips = group.rows.map((item,i) => option(i, `${clock(item.moment)} · ${describeCall(item)}`, W.i)).join("");
+  const endings = Object.entries(ENDINGS).map(([id,name]) => option(id, name, row.ending)).join("");
+  const editable = profile.review_access && !EXAMPLES.includes(JOB) && !params.has("file");
+  panel.innerHTML = `<label>Jump to a clip<select id="callJump">${clips}</select></label>
+    ${editable ? `<form id="callForm">
+      <div class="call-fields">
+        <label>Server<select id="callServer" required>${players(row.server)}</select></label>
+        <label>Ending<select id="callEnding" required><option value="">Choose ending</option>${endings}</select></label>
+        <label>Point winner<select id="callWinner" required>${players(row.winner)}</select></label>
+      </div>
+      <div class="moments"><button class="btn btn--ball" type="submit">Save call</button>
+        ${group.id === "reviewed" ? '<button class="btn btn--line" type="button" id="callUndo">Restore original</button>' : ""}
+      </div>
+      <p class="muted">Changes update this shared report and player progress. You can undo them under reviewed clips.</p>
+    </form>` : ""}`;
+  $("callJump").onchange = e => { W.i = Number(e.target.value); watchSeek(); };
+  if (!editable) return;
+  const server = $("callServer"), ending = $("callEnding"), winner = $("callWinner");
+  function sync() {
+    const type = ending.value;
+    server.disabled = type === "no_point";
+    winner.disabled = ["first_fault", "double_fault", "no_point", "ace"].includes(type);
+    if (winner.disabled) {
+      winner.value = !server.value ? "" : type === "ace" ? server.value :
+        type === "double_fault" ? (server.value === "player_1" ? "player_2" : "player_1") : "";
+      winner.options[0].textContent = type === "first_fault" || type === "no_point" ? "No point awarded" : "Choose server";
+    } else winner.options[0].textContent = "Choose player";
+  }
+  ending.onchange = server.onchange = sync;
+  sync();
+  $("callForm").onsubmit = e => {
+    e.preventDefault();
+    saveCall(row, {server: server.disabled ? null : server.value, ending: ending.value, winner: winner.value || null});
+  };
+  if ($("callUndo")) $("callUndo").onclick = () => saveCall(row, null);
+}
+async function saveCall(row, decision) {
+  if (savingCall) return;
+  const sourceGroup = W.pat.id;
+  savingCall = true;
+  wVideo.pause();
+  const feedback = (message, failed) => {
+    const box = $("callFeedback");
+    if (!box) return;
+    box.classList.toggle("problem", failed);
+    box.textContent = message;
+    box.focus({preventScroll: true});
+    box.scrollIntoView({block: "center"});
+  };
+  try {
+    const access = profile.review_access;
+    document.querySelectorAll("#callPanel button").forEach(b => b.disabled = true);
+    const response = await fetch(`${BACKEND}/api/job/${encodeURIComponent(JOB)}/review`, {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...access, rally_id:row.rally_id, decision})
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(result.error || "Couldn't save the call. Try again.");
+    profile = result;
+    DATA = shape(profile);
+    HAS_INSIGHTS = !!profile.insights;
+    render();
+    feedback(`${clock(row.moment)} · ${decision ? "Call saved" : "Original restored"}. Report updated.`, false);
+    if (decision && sourceGroup !== "reviewed") {
+      const group = reviewGroup(sourceGroup);
+      if (group) {
+        const next = group.rows.findIndex(clip => clip.moment > row.moment);
+        const index = next < 0 ? 0 : next;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn--line";
+        button.textContent = `Review next ${REVIEW_GROUPS[sourceGroup][1]} · ${clock(group.rows[index].moment)}`;
+        button.onclick = () => { $("callFeedback").replaceChildren(); watchOpen(sourceGroup, index); };
+        $("callFeedback").appendChild(button);
+      }
+    }
+  } catch (e) {
+    feedback(e.message || "Check the report before retrying.", true);
+  } finally {
+    savingCall = false;
+    document.querySelectorAll("#callPanel button").forEach(b => b.disabled = false);
+  }
+}
 function sureHtml(idp) {
-  const c = DATA.coverage, found = c.rallies_detected - c.first_serve_faults - c.unconfirmed_serve_faults;
-  const left = Math.max(0, found - c.points_decided);
+  const c = DATA.coverage, found = possiblePoints(c);
+  const m = profile.match || {};
+  const details = [
+    m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
+    m.type === "doubles" && "Doubles tracking and point calls are unverified. Each side represents a team.",
+    m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
+    "Ball tracking is below target in daylight and at night. Evening performance is unverified. Check the clips before acting on a fix."
+  ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
-    <p>The app called the winner of <b class="num">${c.points_decided} of ${found}</b> points it found. ${left
-      ? `It wasn't sure about the other ${left}, so they're left out of every number on this page.` : "It was sure about all of them."}</p>
-    <p>On one match labeled by hand, it named the right winner for 17 of 20 points (85%). "About this data" below lists what it can't measure yet.</p>
+    <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>
+    ${c.automatic_possible != null ? `<p>Before review, the app called ${c.automatic_decided} of ${c.automatic_possible} possible points. ${profile.review.reviewed.length} clip${profile.review.reviewed.length === 1 ? "" : "s"} reviewed. Shot counts and positions are still estimates.</p>` : ""}
+    ${c.after_match ? `<p>Excluded ${c.after_match} clip${c.after_match === 1 ? "" : "s"} after the recorded match ended.</p>` : ""}
+    ${idp ? "" : reviewButtons()}
+    ${details.map(text => `<p>${esc(text)}</p>`).join("")}
+    <p>On one match labeled by hand, it named the right winner for 17 of 20 points (85%); 6 of those were first-serve faults it had to work out. Accuracy for this match is unknown.</p>
+    <details><summary>What the ball tracker picked up</summary>
+      <p>On three 1080p development videos, the tracker found the ball in play in 103 of 157 daylight frames and 32 of 67 night frames. When there was no ball in play, it still marked one in 22 of 43 daylight frames and 10 of 33 night frames.</p>
+    </details>
   </section>`;
+}
+
+function fixLabel(top) {
+  if (profile.match?.partial) return "Partial recording";
+  if (top.length > 1 && top[0].tier === top[1].tier && top[0].points === top[1].points)
+    return "Tied for first";
+  return top[0]?.tier === "headline" ? "Your #1 fix" : "Pattern to review";
 }
 
 function render() {
@@ -801,8 +979,8 @@ function renderPlayer(pl) {
 async function posterFrame(pl) {
   const box = document.querySelector(".poster");
   const p = pl.weaknesses.find((x) => x.id === box?.dataset.w);
-  let allowed = !!Site.session();
-  try { allowed = allowed || !!localStorage.getItem("tennis_passcode"); } catch (e) {}
+  let allowed = false;
+  try { allowed = !!Site.session() && !!localStorage.getItem("tennis_passcode"); } catch (e) {}
   if (!box || !p || !allowed) return;
   const url = await watchUrl().catch(() => null);
   if (!url || !box.isConnected) return;
@@ -878,8 +1056,9 @@ function courtHtml(pl) {
   const moments = (n1 && n1.moments) || [];
   const a1 = n1 && n1.advice;
   const tryThis = a1 ? (a1.try_this || firstSentence(a1.match_strategy)) : "";
-  const strip = n1 ? `<section class="tile strip tone-clay" aria-label="Your number one fix">
-      <div class="tag"><small>YOUR</small>#1 FIX</div>
+  const label = fixLabel(top);
+  const strip = n1 ? `<section class="tile strip tone-clay" aria-label="${label}">
+      <div class="tag">${label === "Your #1 fix" ? "<small>YOUR</small>#1 FIX" : `<small>${label}</small>`}</div>
       <div class="what"><h2 class="h-l">${esc(you(headlineOf(n1)))}</h2><p>${esc(you(n1.detail))}</p></div>
       <div class="count"><span class="board-num">${n1.points}<small>${n1.chances ? `of ${n1.chances} ` : ""}points lost</small></span>${pips(n1.points, n1.chances, "lost")}</div>
     </section>` : `<section class="tile strip tone-clay"><div class="tag"><small>YOUR</small>#1 FIX</div><div class="what"><h2 class="h-l">Nothing to rank yet</h2><p>Not enough tracked points to pick a fix.</p></div></section>`;
@@ -964,7 +1143,7 @@ function playerHtml(pl, print = false) {
 
   return `
     ${n1 ? `<a class="first-fix" href="#${idp}fixes">
-      <span class="ff-label">Your #1 fix</span>
+      <span class="ff-label">${fixLabel(top)}</span>
       <span class="ff-text">${esc(headlineOf(n1))}</span>
       ${n1.points ? `<span class="pts lost">−${n1.points} pts</span>` : ""}
       <span class="ff-go">See how to fix it <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span>
@@ -1037,7 +1216,7 @@ document.addEventListener("pointermove", (e) => {
 // one after another (each from 3 s before the moment it's decided to 2 s after), with
 // previous/next, a scoreboard and a marker on the ball. The video is the server's small watch
 // copy, reached through a signed link.
-const W = { pat: null, i: 0, url: null, retry: null };
+const W = { pat: null, i: 0, url: null, retry: null, request: 0, seek: 0 };
 const wVideo = $("wVideo");
 async function watchUrl() {
   if (W.url) return W.url;
@@ -1045,59 +1224,86 @@ async function watchUrl() {
   const res = await fetch(`${BACKEND}/api/watch/${encodeURIComponent(JOB)}`);
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw Object.assign(new Error(j.error || "The video isn't available right now."), { signin: !!j.signin });
-  if (!j.ready) throw new Error(j.message || "The video isn't available right now.");
+  if (!j.ready) throw Object.assign(new Error(j.message || "The video isn't available right now."), {preparing: !j.gone});
   W.url = BACKEND + j.url;
   return W.url;
 }
 function watchTitle() {
   const clips = clipsOf(W.pat), n = clips.length;
-  $("wTitle").innerHTML = `Point ${W.i + 1} of ${n} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
+  const kind = ["uncertain_serve","first_fault"].includes(W.pat.id) ? "Serve" : W.pat.id === "reviewed" ? "Clip" : "Point";
+  $("wPrev").setAttribute("aria-label", "Previous " + kind.toLowerCase());
+  $("wNext").setAttribute("aria-label", "Next " + kind.toLowerCase());
+  $("wReplay").setAttribute("aria-label", "Replay this " + kind.toLowerCase());
+  $("wNextCue").textContent = "Next " + kind.toLowerCase();
+  $("wTitle").innerHTML = `${kind} ${W.i + 1} of ${n} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
   $("wPrev").disabled = W.i === 0;
   $("wNext").disabled = W.i >= n - 1;
   document.querySelectorAll(".tbtn").forEach((b) => b.classList.toggle("on", b.dataset.w === W.pat.id && +b.dataset.i === W.i));
+  renderCallPanel();
 }
 function cancelNext() { clearTimeout(W.next); $("wNextCue").classList.add("hidden"); }
 function watchSeek() {
   W.ended = false;
   cancelNext();
-  const go = () => { wVideo.currentTime = clipsOf(W.pat)[W.i][0]; wVideo.play().catch(() => {}); };
+  const seek = ++W.seek;
+  const go = () => {
+    if (seek !== W.seek || !W.pat) return;
+    wVideo.currentTime = clipsOf(W.pat)[W.i][0];
+    wVideo.play().catch(() => {});
+  };
   if (wVideo.readyState >= 1) go(); else wVideo.addEventListener("loadedmetadata", go, { once: true });
   watchTitle();
 }
 async function watchOpen(patId, i) {
   const pl = DATA && DATA.players[current];
-  const p = pl && [...pl.weaknesses, ...pl.strengths].find((x) => x.id === patId);
+  const p = reviewGroup(patId) || (pl && [...pl.weaknesses, ...pl.strengths].find((x) => x.id === patId));
   if (!p || !(p.moments || []).length) return;
+  const request = ++W.request;
+  W.seek++;
+  wVideo.pause();
+  cancelNext();
+  const slot = $(p.review ? "reviewSlot" : "watchSlot");
+  if (slot && slot !== watchBox.parentElement) slot.appendChild(watchBox);
+  document.body.classList.toggle("reviewing", !!p.review);
+  document.querySelectorAll(".review-actions button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.w === patId)));
   W.pat = p; W.i = Math.min(i, clipsOf(p).length - 1);
   clearTimeout(W.retry);
   $("watch").classList.remove("hidden");
   document.body.classList.add("watching");
-  $("watch").scrollIntoView({ block: "center" });
   watchTitle();
+  $("watch").scrollIntoView({block: p.review ? "start" : "center"});
   loadBall();
   try {
     const url = await watchUrl();
+    if (request !== W.request) return;
     $("wMsg").classList.add("hidden");
     wVideo.classList.remove("hidden");
     if (wVideo.dataset.src !== url) { wVideo.dataset.src = url; wVideo.src = url; }
     watchSeek();
   } catch (e) {
+    if (request !== W.request) return;
     wVideo.classList.add("hidden");
     $("wMsg").textContent = e.message;
     if (e.signin) $("wMsg").insertAdjacentHTML("beforeend", ` <a href="/account">Sign in</a>`);
     $("wMsg").classList.remove("hidden");
-    if (e.signin) return;      // no point retrying until they sign in
+    if (!e.preparing) return;
     // still being made: try again on its own while the player is open
     W.retry = setTimeout(() => { if (!$("watch").classList.contains("hidden")) watchOpen(W.pat.id, W.i); }, 20000);
   }
 }
 function watchClose() {
+  W.request++;
+  W.seek++;
+  W.pat = null;
+  renderCallPanel();
   clearTimeout(W.retry);
   cancelNext();
   if (isFull()) toggleFull();
   wVideo.pause();
   $("watch").classList.add("hidden");
-  document.body.classList.remove("watching");
+  document.body.classList.remove("watching", "reviewing");
+  document.querySelectorAll(".review-actions button").forEach(b => b.setAttribute("aria-pressed", "false"));
+  if (watchBox.parentElement === $("reviewSlot")) ($("watchSlot") || document.body).appendChild(watchBox);
   document.querySelectorAll(".tbtn.on").forEach((b) => b.classList.remove("on"));
 }
 // At the end of a point, go on to the next one (only when it played through, not after a jump ahead).
@@ -1107,7 +1313,7 @@ wVideo.addEventListener("timeupdate", () => {
   if (W.ended || t < end || t > end + 3) return;
   wVideo.pause();             // a short stop on the moment, so it's clear a different point comes next (Rudra: 2 seconds)
   W.ended = true;
-  if (W.i >= clips.length - 1) return;
+  if (W.pat.review || W.i >= clips.length - 1) return;
   $("wNextCue").classList.remove("hidden");
   W.next = setTimeout(() => { W.i++; watchSeek(); }, 2000);
 });

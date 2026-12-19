@@ -173,6 +173,14 @@ def test_progress():
     one = progress.build([{"job_id": "a", "date": "2026-11-01", "player": _pl(8, 4, 20)}])
     check(one["weaknesses"][0]["trend"] == "not enough yet", "one match: no trend claimed")
     check(progress.build([])["focus"] is None, "no matches: no focus")
+    partial = {"job_id": "broken", "date": "2026-11-04", "match": {"partial": True}, "player": more}
+    summary = progress.build([partial])
+    latest = summary["matches"][0]
+    check(latest["partial"] and not latest["enough"] and not latest["result"] and not latest["top_fix"]
+          and not summary["fixes"] and not summary["weaknesses"] and not summary["focus"],
+          "incomplete recording stays visible without changing the practice plan or assigning a win")
+    check(progress.build([{**partial, "result": "loss"}])["matches"][0]["result"] == "loss",
+          "player can still record their own result for a partial match")
 
 
 if __name__ == "__main__":

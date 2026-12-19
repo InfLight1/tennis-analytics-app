@@ -55,7 +55,8 @@ def build(matches):
         pl, st = m["player"], m["player"].get("stats", {})
         sv = st.get("serve", {})
         played = st.get("points_played", 0)
-        top = next((w for w in pl.get("weaknesses", []) if w.get("top")), None)
+        partial = bool((m.get("match") or {}).get("partial"))
+        top = None if partial else next((w for w in pl.get("weaknesses", []) if w.get("top")), None)
         out_matches.append({
             "job_id": m["job_id"], "date": m.get("date"), "opponent": m.get("opponent"), "points_played": played,
             "points_won": st.get("points_won"), "points_lost": st.get("points_lost"),
@@ -65,9 +66,9 @@ def build(matches):
             "second_serve_in_pct": sv.get("second_serve_in_pct"),
             "double_faults": sv.get("double_faults"),
             "top_fix": top and {"id": top["id"], "title": top["title"]},
-            "enough": played >= MIN_POINTS,
+            "partial": partial, "enough": not partial and played >= MIN_POINTS,
         })
-        if played >= MIN_POINTS:
+        if not partial and played >= MIN_POINTS:
             usable.append((m, played))
 
     for i, (m, played) in enumerate(usable):
@@ -101,8 +102,9 @@ def build(matches):
         else:
             why += "."
         focus = {"id": w["id"], "title": w["title"], "why": why}
+    complete = [m for m in rows if not (m.get("match") or {}).get("partial")]
     return {"matches": out_matches, "weaknesses": weaknesses, "focus": focus,
-            "fixes": _fixes(rows, usable, weaknesses), "strengths": _strengths(rows, usable)}
+            "fixes": _fixes(complete, usable, weaknesses), "strengths": _strengths(complete, usable)}
 
 
 def _result(m):
@@ -113,6 +115,8 @@ def _result(m):
     other = "player_2" if slot == "player_1" else "player_1"
     sets = [f"{a}-{b}" if slot == "player_1" else f"{b}-{a}" for a, b in score.get("completed_sets") or []]
     result, source = m.get("result"), "player" if m.get("result") else None
+    if (m.get("match") or {}).get("partial"):
+        return {"result": result, "result_from": source, "sets": []}
     st = (m.get("player") or {}).get("stats", {})
     won, lost = st.get("points_won"), st.get("points_lost")
     if not result and slot and score.get("match_winner") in (slot, other):

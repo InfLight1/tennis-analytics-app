@@ -20,6 +20,9 @@ UsageLimits(store).try_start(job_id, who) -> (ok, message)
 
 import datetime
 import os
+import threading
+
+_WRITE_LOCK = threading.Lock()
 
 DEFAULT_PER_DAY = 40
 DEFAULT_PER_PLAYER_DAY = 4
@@ -34,8 +37,9 @@ def today_ca():
 
 
 class UsageLimits:
-    def __init__(self, store, per_day=None, per_player_day=None):
+    def __init__(self, store, per_day=None, per_player_day=None, writer=None):
         self.store = store
+        self.writer = writer
         self.per_day = int(per_day if per_day is not None else os.environ.get("MAX_ANALYSES_PER_DAY", DEFAULT_PER_DAY))
         self.per_player_day = int(per_player_day if per_player_day is not None
                                   else os.environ.get("MAX_ANALYSES_PER_PLAYER_DAY", DEFAULT_PER_PLAYER_DAY))
@@ -45,6 +49,13 @@ class UsageLimits:
 
     def try_start(self, job_id, who=None, day=None):
         day = day or today_ca()
+        if self.writer is not None:
+            return self.writer("try_start", (job_id, who, day),
+                               {"per_day": self.per_day, "per_player_day": self.per_player_day})
+        with _WRITE_LOCK:
+            return self._reserve(job_id, who, day)
+
+    def _reserve(self, job_id, who, day):
         d = self._day(day)
         if job_id in d["jobs"]:
             return True, ""

@@ -17,12 +17,15 @@ modal.Dict; in tests a plain dict. Keys:
   session:<token>     {username, expires}
   jobs:<username>     [{job_id, slot, date}]   reports this player has claimed
   owner:<job_id>      username who started the upload
+  review:<job_id>     version and explicit corrections to a particular analysis
   push:<username>     [token]   phones that get "your report is ready" alerts
 Passwords: PBKDF2-SHA256, 200k rounds, random salt.
 """
 
 import hashlib
 import hmac
+import threading
+from functools import wraps
 import re
 import secrets
 import time
@@ -54,10 +57,26 @@ def _check_password(pw):
         raise AccountError("Passwords need at least 8 characters.")
 
 
+# Shared across Accounts instances in the local server. Cloud web containers
+# route these mutations through one writer (see modal_app.shared_update).
+_WRITE_LOCK = threading.RLock()
+
+
+def _serialized(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        if self.writer is not None:
+            return self.writer(method.__name__, args, kwargs)
+        with _WRITE_LOCK:
+            return method(self, *args, **kwargs)
+    return run
+
+
 class Accounts:
-    def __init__(self, store, now=time.time):
+    def __init__(self, store, now=time.time, writer=None):
         self.s = store
         self.now = now
+        self.writer = writer
 
     # ── users and teams ──────────────────────────────────────────────────
     def _new_user(self, username, password, name, role, team_id):
@@ -95,10 +114,14 @@ class Accounts:
         if not team_id:
             raise AccountError("That team code doesn't match a team. Check it with your coach.")
         user = self._new_user(username, password, name, "player", team_id)
-        team = self.s[f"team:{team_id}"]
-        team["players"] = team["players"] + [user["username"]]
-        self.s[f"team:{team_id}"] = team
+        self.add_player(team_id, user["username"])
         return user
+
+    @_serialized
+    def add_player(self, team_id, username):
+        team = self.s[f"team:{team_id}"]
+        if username not in team["players"]:
+            self.s[f"team:{team_id}"] = {**team, "players": team["players"] + [username]}
 
     def solo_signup(self, username, password, name, email=""):
         """A player with no team. (Caller checks the passcode.)"""
@@ -121,9 +144,7 @@ class Accounts:
             raise AccountError("That team code doesn't match a team. Check it with your coach.")
         user["team_id"] = team_id
         self.s[f"user:{user['username']}"] = user
-        team = self.s[f"team:{team_id}"]
-        team["players"] = team["players"] + [user["username"]]
-        self.s[f"team:{team_id}"] = team
+        self.add_player(team_id, user["username"])
         return user
 
     def team(self, team_id):
@@ -178,14 +199,42 @@ class Accounts:
     def owner(self, job_id):
         return self.s.get(f"owner:{job_id}")
 
+    def review(self, job_id):
+        return self.s.get(f"review:{job_id}") or {}
+
+    @_serialized
+    def save_review(self, job_id, username, source, revision, edits):
+        """One writer checks the revision and replaces all edits together."""
+        if not self.can_change(self.user(username), job_id):
+            return None
+        old = self.review(job_id)
+        if old.get("revision", 0) != revision:
+            return None
+        saved = {"source": source, "revision": revision + 1, "edits": edits}
+        self.s[f"review:{job_id}"] = saved
+        return saved
+
+    @_serialized
+    def forget_report(self, job_id):
+        for key in (f"review:{job_id}", f"owner:{job_id}"):
+            if key in self.s:
+                del self.s[key]
+
+    @_serialized
     def claim(self, username, job_id, slot, date=None):
         """'This is me' on a report: the player is `slot` in that match."""
         if slot not in SLOTS:
             raise AccountError("Unknown player in this report.")
-        jobs = [j for j in self.s.get(f"jobs:{username}", []) if j["job_id"] != job_id]
-        jobs.append({"job_id": job_id, "slot": slot, "date": date or time.strftime("%Y-%m-%d")})
+        jobs = self.claims(username)
+        for i, old in enumerate(jobs):
+            if old["job_id"] == job_id:
+                jobs[i] = {**old, "slot": slot, "date": date or old["date"]}
+                break
+        else:
+            jobs.append({"job_id": job_id, "slot": slot, "date": date or time.strftime("%Y-%m-%d")})
         self.s[f"jobs:{username}"] = jobs
 
+    @_serialized
     def unclaim(self, username, job_id):
         self.s[f"jobs:{username}"] = [j for j in self.s.get(f"jobs:{username}", []) if j["job_id"] != job_id]
 
@@ -213,6 +262,7 @@ class Accounts:
                 out[slot] = hit["username"]
         return out
 
+    @_serialized
     def auto_claim(self, job_id, names, date=None):
         """Add the report to each named teammate's matches (the uploader's
         team). Re-run after a rename: players no longer named are taken off."""
@@ -230,20 +280,19 @@ class Accounts:
             had = next((j for j in self.claims(u) if j["job_id"] == job_id), None)
             if slot:
                 self.claim(u, job_id, slot, (had or {}).get("date") or date)
-                if had and had.get("result"):
-                    self.set_result(u, job_id, had["result"])
             elif had:
                 self.unclaim(u, job_id)
         return found
 
+    @_serialized
     def set_result(self, username, job_id, result):
         """The player's own Win/Loss for a match (the video often stops before the match ends)."""
         if result not in ("win", "loss", None):
             raise AccountError("Result is win or loss.")
         jobs = self.claims(username)
-        for j in jobs:
+        for i, j in enumerate(jobs):
             if j["job_id"] == job_id:
-                j["result"] = result
+                jobs[i] = {**j, "result": result}
         self.s[f"jobs:{username}"] = jobs
 
     def claims(self, username):
@@ -299,6 +348,7 @@ class Accounts:
         others = [p for p in team.get("players", []) if p != username]
         return [j for j in self.owned_jobs(username) if not self.claimed_by(j, others)]
 
+    @_serialized
     def delete_user(self, username):
         """Removes the account for good. Returns the reports to delete with it. Their sessions stop
         working by themselves (a session for a missing user is no one)."""
@@ -314,7 +364,7 @@ class Accounts:
             if keeper:
                 self.s[f"owner:{job}"] = keeper
             else:
-                del self.s[f"owner:{job}"]
+                self.forget_report(job)
         if team:
             team["players"] = others
             team["coaches"] = [c for c in team.get("coaches", []) if c != name]

@@ -77,6 +77,8 @@ def run_case(name, recordings, broken_last=False):
         frames, fps, used = modal_app.assemble_recording(parts, work, out, i, starts)
         good = len(recordings) - (1 if broken_last else 0)
         ok = frames == good * FPS * SECONDS and used == good and abs(frames_of(out) - frames) < 1
+        ok = ok and modal_app.recording_coverage(i, starts, used) == {
+            "parts_used": good, "parts_expected": len(recordings), "partial": broken_last}
         print(f"{'PASS' if ok else 'FAIL'}  {name}: {frames:.0f} frames at {fps:.0f} fps from {used} part(s)")
         return ok
     finally:

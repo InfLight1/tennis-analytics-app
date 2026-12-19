@@ -768,6 +768,9 @@ def run_cpu_pipeline_remote(job_id: str):
     # module docstring -- this is the exact bug class from 2026-09-19). --
     cap = cv2.VideoCapture(p["video_path"])
     real_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    video_fps = cap.get(cv2.CAP_PROP_FPS) or None
+    video_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    video_w, video_h = cap.get(cv2.CAP_PROP_FRAME_WIDTH), real_height
     cap.release()
     if not real_height:
         raise RuntimeError(f"Could not read frame height from {p['video_path']}")
@@ -791,12 +794,11 @@ def run_cpu_pipeline_remote(job_id: str):
             raise RuntimeError("off (analysis.USE_SOUND_HITS)")
         import cv2
         import sound_hits
-        cap = cv2.VideoCapture(p["video_path"])
-        sound = sound_hits.video_sound_frames(p["video_path"], cap.get(cv2.CAP_PROP_FPS) or config.TRACKER_FRAME_RATE)
-        cap.release()
+        sound = sound_hits.video_sound_frames(p["video_path"], video_fps or config.TRACKER_FRAME_RATE)
     except Exception as e:   # no audio or unreadable: the point rules run without the sound check
         print(f"[job {job_id}] sound check skipped: {e}")
-    analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound)
+    analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound,
+                          frame_height=real_height)
 
     # -- shot_type: serve/volley/groundstroke classification ----------------
     # Bounce-primary as of the 2026-09-23 fix -- see module docstring for
@@ -817,7 +819,7 @@ def run_cpu_pipeline_remote(job_id: str):
     resolved_events_df.to_csv(p["resolved_events_csv_path"], index=False)
 
     # -- scoring Pass 2: near/far -> match-stable player_1/player_2 ---------
-    outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df)
+    outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE)
     # who is at which end, by clothing colour (falls back to game counting)
     try:
         end_swaps = mods["player_appearance"].rally_end_swaps(p["video_path"], match_data_df, resolved_events_df)
@@ -869,12 +871,6 @@ def run_cpu_pipeline_remote(job_id: str):
 
     # -- player profile (Week 2): what the report page shows ---------------
     names = _read_json(p["names_json_path"], {}) or {}
-    import cv2
-    cap = cv2.VideoCapture(p["video_path"])
-    video_fps = cap.get(cv2.CAP_PROP_FPS) or None      # None -> report shows no video times
-    video_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-    video_w, video_h = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
-    cap.release()
     if video_fps and video_w and video_h:
         import watch_data
         with open(p["ball_json_path"], "w") as f:
@@ -882,10 +878,18 @@ def run_cpu_pipeline_remote(job_id: str):
     profile = mods["player_profile"].build_profiles(resolved_events_df, match_data_df, names, end_swaps,
                                                     fps=video_fps)
     profile.setdefault("match", {})["type"] = config.MATCH_TYPE   # doubles: each "player" is a team
+    if video_h:
+        profile["match"]["height"] = int(video_h)
+    recording = _read_json(f"{p['job_dir']}/recording.json")
+    if recording:
+        profile["match"].update(recording)
+        if recording["partial"]:
+            profile["coverage"]["notes"].insert(0, "Part of the recording was unreadable. "
+                                                "All counts describe only the remaining footage.")
     if video_fps and video_frames:
         profile["match"]["length_s"] = int(video_frames / video_fps)
     with open(p["profile_json_path"], "w", encoding="utf-8") as f:
-        json.dump(profile, f, indent=2, default=str)
+        json.dump(profile, f, indent=2, default=str, allow_nan=False)
 
     # -- LLM insights (Week 2 #8): one Claude call, cached per job.
     # A re-run (rerun_cpu_stages) reuses insights.json instead of paying
@@ -966,8 +970,15 @@ def _write_status(job_id: str, **fields):
     if fields.get("stage"):
         import time
         current.setdefault("stage_times", {}).setdefault(fields["stage"], round(time.time(), 1))
-    with open(status_path, "w", encoding="utf-8") as f:
-        json.dump(current, f, indent=2, default=str)
+    import uuid
+    tmp = f"{status_path}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(current, f, indent=2, default=str)
+        os.replace(tmp, status_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     volume.commit()
 
 
@@ -1044,6 +1055,44 @@ def to_pipeline_fps_remote(job_id: str):
     return PIPELINE_FPS
 
 
+def _dispatches():
+    return modal.Dict.from_name("advantage-dispatch", create_if_missing=True)
+
+
+def _submitted(job_id, step):
+    return f"{step}:{job_id}" in _dispatches()
+
+
+def _submit_once(job_id, step, stage, message, task, *args, **fields):
+    """Deduplicate retried Finish requests and calibration/assembly races.
+
+    The atomic insert precedes both the status write and the enqueue. A
+    rejected enqueue can be retried. Workers release failed operations.
+    """
+    import uuid
+    store = _dispatches()
+    key = f"{step}:{job_id}"
+    value = uuid.uuid4().hex
+    if isinstance(store, dict):
+        claimed = store.setdefault(key, value) == value
+    else:
+        claimed = store.put(key, value, skip_if_exists=True)
+    if not claimed:
+        return False
+    try:
+        _write_status(job_id, stage=stage, message=message, **fields)
+        task.spawn(job_id, *args)
+    except Exception:
+        store.pop(key, None)
+        raise
+    return True
+
+
+def _queue_analysis(job_id):
+    return _submit_once(job_id, "analysis", "queued", "Processing queued...",
+                        run_full_job_remote, BALL_MODEL_NAME, PLAYER_MODEL_NAME)
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=14400)  # must outlast run_detection_remote + the CPU chain
 def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: str):
     try:
@@ -1069,13 +1118,20 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
             report_json = json.load(f)
         profile = _read_json(p["profile_json_path"])
         if profile is not None:
+            profile.pop("_review_basis", None)
             profile["insights"] = _read_json(p["insights_json_path"])
 
-        _write_status(job_id, stage="done", message="Complete.", report=report_json,
-                       profile=profile, pipeline_result=result)
-        _alert_players(job_id, "Your report is ready", "Tap to see your #1 fix.")
+        partial = bool(((profile or {}).get("match") or {}).get("partial"))
+        _write_status(job_id, stage="done", partial=partial, report=report_json,
+                      message="Part of your recording was unreadable." if partial else "Complete.",
+                      profile=profile, pipeline_result=result)
+        if partial:
+            _alert_players(job_id, "Partial report", "Part of your recording was unreadable.")
+        else:
+            _alert_players(job_id, "Your report is ready", "Tap to review your match.")
     except Exception as e:
         _write_status(job_id, stage="error", message=str(e))
+        _dispatches().pop(f"analysis:{job_id}", None)
         _alert_players(job_id, "Your report didn't finish", "Open the app to see what happened.")
         raise
 
@@ -1095,6 +1151,10 @@ BALL_MODEL_NAME, PLAYER_MODEL_NAME = "tennis_ball_best.pt", "yolov8n.pt"   # fix
 
 def _part_names(parts_dir: str) -> list:
     return sorted(n for n in os.listdir(parts_dir) if n.endswith(".part")) if os.path.isdir(parts_dir) else []
+
+
+def _contiguous_parts(names, count):
+    return count > 0 and len(names) == count and all(n == f"{i:06d}.part" for i, n in enumerate(names))
 
 
 def _join_parts(parts_dir: str, out_path: str, names=None) -> int:
@@ -1386,6 +1446,15 @@ def _src_args(src: str) -> list:
     return ["-f", "concat", "-safe", "0", "-i", src] if src.endswith(".txt") else ["-i", src]
 
 
+def _segment_starts(pieces, segments):
+    return sorted({int(x) for x in (segments or []) if 0 <= int(x) < pieces} | {0})
+
+
+def recording_coverage(pieces, segments, used):
+    expected = len(_segment_starts(pieces, segments))
+    return {"parts_used": used, "parts_expected": expected, "partial": used < expected}
+
+
 def assemble_recording(parts_dir: str, work_dir: str, out_path: str, pieces: int, segments) -> tuple:
     """Pieces 0..pieces-1 -> one video at out_path. `segments` = the first piece of each
     recorded part (a new part starts after "Continue recording", whose pieces begin with a
@@ -1393,7 +1462,7 @@ def assemble_recording(parts_dir: str, work_dir: str, out_path: str, pieces: int
     are put end to end. A part that can't be read (e.g. cut off mid-piece) is skipped if
     another part works. Returns (frames, fps, parts_used)."""
     names = _part_names(parts_dir)
-    starts = sorted({int(x) for x in (segments or []) if 0 <= int(x) < pieces} | {0})
+    starts = _segment_starts(pieces, segments)
     bounds = list(zip(starts, starts[1:] + [pieces]))
     made = []
     for k, (a, b) in enumerate(bounds):
@@ -1419,6 +1488,23 @@ def assemble_recording(parts_dir: str, work_dir: str, out_path: str, pieces: int
             os.remove(m[0])
         os.remove(lst)
     return frames, fps, len(made)
+
+
+def _prepare_upload(parts_dir, video_path, expected_size):
+    """Calibration can finish concurrently. Publish only a complete, checked file."""
+    import uuid
+    pending = f"{video_path}.{uuid.uuid4().hex}.joining.mp4"
+    try:
+        size = _join_parts(parts_dir, pending)
+        if size != expected_size:
+            raise RuntimeError(f"the joined video is {size} bytes, expected {expected_size}")
+        minutes = _video_minutes(pending)
+        if not minutes or minutes <= MAX_VIDEO_MINUTES:
+            os.replace(pending, video_path)
+        return size, minutes
+    finally:
+        if os.path.exists(pending):
+            os.remove(pending)
 
 
 def _video_minutes(path: str):
@@ -1448,29 +1534,25 @@ def finish_upload_remote(job_id: str):
             _pull_r2_parts(job_id, d)
         volume.reload()
         parts = _part_names(d)
-        if len(parts) != expected:
+        if not _contiguous_parts(parts, expected):
             raise RuntimeError(f"only {len(parts)} of {expected} pieces arrived; please upload again")
-        size = _join_parts(d, p["video_path"])
-        if size != meta.get("size"):
-            raise RuntimeError(f"the joined video is {size} bytes, expected {meta.get('size')}")
+        size, minutes = _prepare_upload(d, p["video_path"], meta.get("size"))
         _remove_parts(d)
-        minutes = _video_minutes(p["video_path"])
         print(f"[job {job_id}] upload joined: {size / (1024 * 1024):.0f} MB in {len(parts)} pieces"
               + (f", {minutes:.1f} min" if minutes else ""))
         if minutes and minutes > MAX_VIDEO_MINUTES:
-            os.remove(p["video_path"])
             _write_status(job_id, stage="error", message=f"This video is {minutes:.0f} minutes long. "
                           f"The limit is {MAX_VIDEO_MINUTES} minutes; please trim it and upload again.")
             return
         volume.commit()
         volume.reload()
         if os.path.exists(p["matrix_path"]):          # court already marked on the early picture: go
-            _write_status(job_id, stage="queued", message="Video ready. Processing queued...")
-            run_full_job_remote.spawn(job_id, BALL_MODEL_NAME, PLAYER_MODEL_NAME)
+            _queue_analysis(job_id)
         else:
             _write_status(job_id, stage="uploaded", message="Video uploaded, ready to calibrate.")
     except Exception as e:
         _write_status(job_id, stage="error", message=f"Couldn't put the video together: {e}")
+        _dispatches().pop(f"assembly:{job_id}", None)
         raise
 
 
@@ -1490,15 +1572,17 @@ def finish_recording_remote(job_id: str, pieces: int, size: int, segments=None):
             if len(_part_names(d)) >= pieces:
                 break
             time.sleep(2)
-        have = len(_part_names(d))
-        if have != pieces:
-            raise RuntimeError(f"only {have} of {pieces} pieces arrived")
+        parts = _part_names(d)
+        if not _contiguous_parts(parts, pieces):
+            raise RuntimeError(f"expected {pieces} consecutive pieces, got {len(parts)}")
         got = sum(os.path.getsize(f"{d}/{n}") for n in _part_names(d))
         if size and got != size:
             raise RuntimeError(f"recording is {got} bytes, expected {size}")
         frames, fps, used = assemble_recording(d, f"{p['job_dir']}/input", p["video_path"], pieces, segments)
         if not frames:
             raise RuntimeError("the recording could not be read as a video")
+        with open(f"{p['job_dir']}/recording.json", "w") as f:
+            json.dump(recording_coverage(pieces, segments, used), f)
         _remove_parts(d)
         minutes = frames / fps / 60
         print(f"[job {job_id}] recording ready: {got / (1024 * 1024):.0f} MB, {pieces} pieces, {used} part(s), "
@@ -1510,12 +1594,12 @@ def finish_recording_remote(job_id: str, pieces: int, size: int, segments=None):
             return
         volume.commit()
         if os.path.exists(p["matrix_path"]):          # court marked at the start: go
-            _write_status(job_id, stage="queued", message="Recording received. Processing queued...")
-            run_full_job_remote.spawn(job_id, BALL_MODEL_NAME, PLAYER_MODEL_NAME)
+            _queue_analysis(job_id)
         else:
             _write_status(job_id, stage="uploaded", message="Video uploaded, ready to calibrate.")
     except Exception as e:
         _write_status(job_id, stage="error", message=f"Couldn't prepare the recording: {e}")
+        _dispatches().pop(f"assembly:{job_id}", None)
         raise
 
 
@@ -1598,9 +1682,29 @@ def people_remote(jpeg: bytes) -> list:
 # Deploy with `modal deploy modal_app.py`; the printed URL is BACKEND_URL
 # for calibration_demo.html.
 # ---------------------------------------------------------------------------
-# WEB_MIN_CONTAINERS=0 at deploy time lets a test copy (modal deploy --name tennis-perf-app-test) sleep when unused.
+# A Dict read followed by a write can lose another worker's update. This
+# function has one container and one input at a time per deployment. Keep
+# upload bytes, passwords, session data and inference out of this queue.
+@app.function(image=cpu_image, max_containers=1, timeout=120)
+def shared_update(operation, args, kwargs):
+    import sys
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import accounts
+    import usage_limits
+    if operation == "try_start":
+        store = modal.Dict.from_name("advantage-usage", create_if_missing=True)
+        return usage_limits.UsageLimits(store, **kwargs).try_start(*args)
+    db = accounts.Accounts(modal.Dict.from_name("advantage-accounts", create_if_missing=True))
+    methods = {"add_player": db.add_player, "claim": db.claim, "unclaim": db.unclaim,
+               "auto_claim": db.auto_claim, "set_result": db.set_result, "delete_user": db.delete_user,
+               "save_review": db.save_review, "forget_report": db.forget_report}
+    return methods[operation](*args, **kwargs)
+
+
+# Default 0: no idle cost (Rudra, Dec 19). WEB_MIN_CONTAINERS=1 at deploy time keeps one copy awake for instant loads.
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=600,
-              min_containers=int(os.environ.get("WEB_MIN_CONTAINERS", "1")),
+              min_containers=int(os.environ.get("WEB_MIN_CONTAINERS", "0")),
               secrets=[modal.Secret.from_name(PASSCODE_SECRET), R2_SECRET])
 @modal.concurrent(max_inputs=20)   # the page sends several upload pieces at once (2026-10-12)
 @modal.asgi_app()
@@ -1642,10 +1746,14 @@ def web_app():
     # never opens a match that isn't the example; it's only for signing up and watching video.
     import accounts as accounts_mod
     import progress as progress_mod
-    accts = accounts_mod.Accounts(modal.Dict.from_name("advantage-accounts", create_if_missing=True))
+    import point_review
+    account_store = modal.Dict.from_name("advantage-accounts", create_if_missing=True)
+    writer = None if isinstance(account_store, dict) else shared_update.remote
+    accts = accounts_mod.Accounts(account_store, writer=writer)
     # Daily cap on new analyses (2026-10-29, Code/usage_limits.py); Modal's budget is the hard cap.
     import usage_limits
-    limits = usage_limits.UsageLimits(modal.Dict.from_name("advantage-usage", create_if_missing=True))
+    limits = usage_limits.UsageLimits(modal.Dict.from_name("advantage-usage", create_if_missing=True),
+                                      writer=writer)
     # create-team is NOT public: it needs the passcode header, checked like every other route
     auth_public = {"/api/auth/signin", "/api/auth/join"}
     import re as _re
@@ -1922,16 +2030,20 @@ def web_app():
         # Receive into local disk first, so no volume file sits open for the
         # whole transfer; then copy in and rename (a half-written piece
         # never counts as stored).
-        with tempfile.NamedTemporaryFile(delete=False) as f:
-            local = f.name
-            async for chunk in request.stream():
-                f.write(chunk)
-        received_s = time.time() - t0
-        tmp, final = f"{d}/{index:06d}.tmp", f"{d}/{index:06d}.part"
-        await asyncio.to_thread(shutil.copyfile, local, tmp)
-        os.remove(local)
-        os.replace(tmp, final)
-        size = os.path.getsize(final)
+        tmp, final = f"{d}/{index:06d}.{uuid.uuid4().hex}.tmp", f"{d}/{index:06d}.part"
+        with tempfile.TemporaryDirectory() as work:
+            local = os.path.join(work, "piece")
+            with open(local, "wb") as f:
+                async for chunk in request.stream():
+                    f.write(chunk)
+            received_s = time.time() - t0
+            size = os.path.getsize(local)
+            try:
+                await asyncio.to_thread(shutil.copyfile, local, tmp)
+                os.replace(tmp, final)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
         print(f"[job {job_id}] piece {index}: {size / (1024 * 1024):.0f} MB received in {received_s:.1f}s, "
               f"stored in {time.time() - t0 - received_s:.1f}s")
         _commit_soon()
@@ -1944,18 +2056,21 @@ def web_app():
 
     def _check_and_finish_upload(job_id: str, upload_seconds: float = 0):
         """Every piece is on our side or in R2? Then join in the background (finish_upload_remote)."""
+        if _submitted(job_id, "assembly"):
+            return JSONResponse({"job_id": job_id, "preparing": True,
+                                 "point_labels": calibration.EXTENDED_POINT_LABELS,
+                                 "instructions": calibration.CLICK_INSTRUCTIONS})
         p = _job_paths(job_id)
         d = _parts_dir(job_id)
         volume.reload()
         meta = _read_json(f"{p['job_dir']}/input/upload.json", {}) or {}
         expected = -(-meta.get("size", 0) // max(meta.get("chunk_size", 1), 1))
         have = {int(n.split(".")[0]) for n in _part_names(d)} | set(_r2_part_keys(job_id))
-        if len(have) != expected:
+        if not expected or len(have) != expected or min(have) != 0 or max(have) != expected - 1:
             return JSONResponse({"error": f"Have {len(have)} of {expected} pieces -- resume the upload."},
                                 status_code=409)
-        _write_status(job_id, stage="preparing", message="Putting the video together...",
-                      **({"upload_seconds": round(upload_seconds, 1)} if 0 < upload_seconds < 6 * 3600 else {}))
-        finish_upload_remote.spawn(job_id)
+        _submit_once(job_id, "assembly", "preparing", "Putting the video together...", finish_upload_remote,
+                     **({"upload_seconds": round(upload_seconds, 1)} if 0 < upload_seconds < 6 * 3600 else {}))
         return JSONResponse({
             "job_id": job_id,
             "preparing": True,
@@ -2003,16 +2118,18 @@ def web_app():
     async def record_finish(job_id: str, pieces: int = Form(...), size: int = Form(...), segments: str = Form("[0]")):
         """Stop pressed and every piece sent: join, convert and (if the court is marked) start."""
         await _wait_for_commits()
+        if await asyncio.to_thread(_submitted, job_id, "assembly"):
+            return JSONResponse({"job_id": job_id, "status": "preparing"})
         if not os.path.isdir(_parts_dir(job_id)):
             volume.reload()
         if not os.path.isdir(_parts_dir(job_id)):
             return JSONResponse({"error": f"Unknown recording {job_id}"}, status_code=404)
-        _write_status(job_id, stage="preparing", message="Putting the recording together...")
         try:
             starts = [int(x) for x in json.loads(segments)][:500]
         except (ValueError, TypeError):
             starts = [0]
-        finish_recording_remote.spawn(job_id, pieces, size, starts)
+        await asyncio.to_thread(_submit_once, job_id, "assembly", "preparing", "Putting the recording together...",
+                                finish_recording_remote, pieces, size, starts)
         return JSONResponse({"job_id": job_id, "status": "preparing"})
 
     @fastapi_app.get("/api/court-guess/{job_id}")
@@ -2077,6 +2194,7 @@ def web_app():
     def _remove_job(job_id: str):
         shutil.rmtree(_job_paths(job_id)["job_dir"], ignore_errors=True)
         volume.commit()
+        accts.forget_report(job_id)
         r2 = _r2()
         if r2:
             try:
@@ -2085,8 +2203,6 @@ def web_app():
                     r2[0].delete_objects(Bucket=r2[1], Delete={"Objects": [{"Key": k} for k in keys[n:n + 1000]], "Quiet": True})
             except Exception as e:
                 print(f"[job {job_id}] couldn't clear R2 pieces: {_r2_problem(e)}")
-        print(f"[job {job_id}] deleted by the player (stage was {stage})")
-        return JSONResponse({"deleted": True})
 
     @fastapi_app.get("/api/point-labels")
     def point_labels():
@@ -2120,8 +2236,10 @@ def web_app():
         import traceback
         if not accts.can_change(request.state.user, job_id):
             return JSONResponse({"error": "This match belongs to someone else."}, status_code=403)
+        if await asyncio.to_thread(_submitted, job_id, "analysis"):
+            return JSONResponse({"job_id": job_id, "status": "processing_started"})
         user = request.state.user
-        allowed, why = limits.try_start(job_id, user["username"] if user else None)
+        allowed, why = await asyncio.to_thread(limits.try_start, job_id, user["username"] if user else None)
         if not allowed:
             return JSONResponse({"error": why}, status_code=429)
         try:
@@ -2129,7 +2247,8 @@ def web_app():
             with open(f"{_job_paths(job_id)['job_dir']}/match.json", "w", encoding="utf-8") as f:
                 json.dump({"type": "doubles" if match_type == "doubles" else "singles"}, f)
             if match_type != "doubles":   # doubles boxes hold team names, not one player each
-                accts.auto_claim(job_id, {"player_1": player1_name, "player_2": player2_name})
+                await asyncio.to_thread(accts.auto_claim, job_id,
+                                        {"player_1": player1_name, "player_2": player2_name})
             # Off the event loop, so uploads and pages keep flowing while a court is marked
             # (load test 2026-10-29: 30 players at once stalled everything for up to 14 s).
             # One at a time: the bird's-eye check picture uses matplotlib, which isn't thread-safe.
@@ -2197,11 +2316,15 @@ def web_app():
         if recording:
             _write_status(job_id, stage="recording", message="Court marked. Recording...")
             return JSONResponse({"job_id": job_id, "status": "recording"})
-        if early:     # upload still being joined: finish_upload_remote starts the job when it's ready
-            return JSONResponse({"job_id": job_id, "status": "waiting_for_video"})
+        if early:
+            # Assembly can finish while the calibration matrix is being
+            # built. Recheck after committing it so neither worker misses
+            # the other. _queue_analysis deduplicates simultaneous starts.
+            volume.reload()
+            if not os.path.exists(p["video_path"]):
+                return JSONResponse({"job_id": job_id, "status": "waiting_for_video"})
 
-        _write_status(job_id, stage="queued", message="Calibrated. Processing queued...")
-        run_full_job_remote.spawn(job_id, ball_model_name, player_model_name)
+        _queue_analysis(job_id)
 
         return JSONResponse({"job_id": job_id, "status": "processing_started"})
 
@@ -2211,6 +2334,8 @@ def web_app():
         # Re-run jobs keep their first run's status note; the report file is
         # the truth for "is there a report to open".
         st["report_ready"] = os.path.exists(_job_paths(job_id)["profile_json_path"])
+        if st.get("profile") and st["report_ready"]:
+            st["profile"] = _profile_view(job_id)
         st["server_time"] = round(time.time(), 1)
         return JSONResponse(st)
 
@@ -2295,18 +2420,68 @@ def web_app():
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(path, media_type="text/csv")
 
-    @fastapi_app.get("/api/profile/{job_id}")
-    def get_profile(job_id: str):
-        """The report page's data: per-player profile (+ cached insights)."""
-        volume.reload()
+    def _profile_view(job_id, user=None, include_tips=True):
+        """Use one projection for the report, status, dashboard and team view."""
         p = _job_paths(job_id)
-        profile = _read_json(p["profile_json_path"])
+        base = _read_json(p["profile_json_path"])
+        if base is None:
+            return None
+        source = point_review.source_id(base) if job_id not in examples else None
+        state = accts.review(job_id) if source else {}
+        edits = state.get("edits", {}) if state.get("source") == source else {}
+        profile = point_review.project(base, edits)
+        if source and user and accts.can_change(user, job_id):
+            profile["review_access"] = {"source": source, "revision": state.get("revision", 0)}
+        # Cached advice can cite counts and rankings which have just changed.
+        if include_tips and not edits:
+            insights = _read_json(p["insights_json_path"])
+            if insights:
+                profile["insights"] = insights
+        return profile
+
+    @fastapi_app.get("/api/profile/{job_id}")
+    def get_profile(job_id: str, request: Request):
+        volume.reload()
+        profile = _profile_view(job_id, request.state.user)
         if profile is None:
             return JSONResponse({"error": f"No profile for job {job_id} yet"}, status_code=404)
-        insights = _read_json(p["insights_json_path"])
-        if insights:
-            profile["insights"] = insights
         return JSONResponse(profile)
+
+    @fastapi_app.post("/api/job/{job_id}/review")
+    def review_call(job_id: str, payload: dict, request: Request):
+        """Apply one clip decision to the shared report without touching machine labels."""
+        user = request.state.user
+        if job_id in examples or not accts.can_change(user, job_id):
+            return JSONResponse({"error": "Only the uploader or their coach can edit these calls."}, status_code=403)
+        volume.reload()
+        p = _job_paths(job_id)
+        base = _read_json(p["profile_json_path"])
+        if not base or not base.get("_review_basis"):
+            return JSONResponse({"error": "This report has no editable clips."}, status_code=404)
+        conflict = {"error": "The report changed. Reload it to review the latest calls."}
+        source = point_review.source_id(base)
+        state = accts.review(job_id)
+        revision = state.get("revision", 0)
+        if (payload.get("source") != source or type(payload.get("revision")) is not int
+                or payload["revision"] != revision):
+            return JSONResponse(conflict, status_code=409)
+        if "decision" not in payload:
+            return JSONResponse({"error": "Choose a call or restore the original."}, status_code=400)
+        previous = state.get("edits", {}) if state.get("source") == source else {}
+        try:
+            edits = point_review.change(base, previous, payload.get("rally_id"), payload["decision"])
+        except point_review.ReviewError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        projected = point_review.project(base, edits)
+        json.dumps(projected, allow_nan=False)   # fails here, before saving, if the corrected report can't be sent
+        if not accts.save_review(job_id, user["username"], source, revision, edits):
+            return JSONResponse(conflict, status_code=409)
+        projected["review_access"] = {"source": source, "revision": revision + 1}
+        if not edits:
+            insights = _read_json(p["insights_json_path"])
+            if insights:
+                projected["insights"] = insights
+        return JSONResponse(projected)
 
     # Watch your points (2026-11-01). A <video> can't send the passcode or
     # session header, so /api/watch (checked like every /api/ route) hands
@@ -2506,12 +2681,13 @@ def web_app():
         return JSONResponse({"signed_out": True})
 
     def _match_row(claim):
-        prof = _read_json(_job_paths(claim["job_id"])["profile_json_path"]) or {}
+        prof = _profile_view(claim["job_id"], include_tips=False) or {}
         others = [p for k, p in prof.get("players", {}).items() if k != claim["slot"]]
         return {"job_id": claim["job_id"], "date": claim["date"], "slot": claim["slot"],
                 "player": prof.get("players", {}).get(claim["slot"]), "match": prof.get("match"),
                 "opponent": " & ".join(p.get("name", "") for p in others) or None,
-                "result": claim.get("result"), "advice": _advice_in(claim["job_id"], claim["slot"])}
+                "result": claim.get("result"), "advice": {} if prof.get("review", {}).get("reviewed")
+                else _advice_in(claim["job_id"], claim["slot"])}
 
     def _advice_in(job_id, slot):
         """The report's AI tips for this player, by pattern id."""

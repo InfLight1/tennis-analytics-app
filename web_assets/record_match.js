@@ -86,7 +86,7 @@
     store.set(REC_KEY, { jobId: S.job, r2: !!S.r2, pieces: S.pieces, size: S.size, segments: S.segments, sentCount: S.sentCount, sentBytes: S.sentBytes,
       elapsed: S.elapsed + (S.recording ? Date.now() - S.segStart : 0), stopped: S.stopped, at: new Date().toISOString() });
   }
-  const busy = () => !!S.job && (S.recording || (S.stopped && !S.finishing) || S.queue.length > 0 || S.active > 0);
+  const busy = () => !!S.job && (S.recording || S.stopped || S.queue.length > 0 || S.active > 0);
 
   // ── Sending ──
   function enqueue(i) {
@@ -101,15 +101,20 @@
     }
   }
   async function sendOne(i) {
+    const job = S.job, run = S.run;
+    const inactive = () => run.stop || run !== S.run || job !== S.job;
     for (let attempt = 1; ; attempt++) {
-      if (S.run.stop) return;
-      const blob = await pieces.get(S.job, i);
+      if (inactive()) return;
+      const blob = await pieces.get(job, i);
+      if (inactive()) return;
       if (!blob) { fail("Part of the recording was lost on this phone, so it can't be sent. Please discard it and record again."); return; }
       try {
         if (!S.rateStart) S.rateStart = Date.now();
-        await sendPart(S.job, i, blob, (b) => { S.inflight.set(i, b); render(); });
+        await sendPart(job, i, blob, (b) => { if (!inactive()) { S.inflight.set(i, b); render(); } });
+        if (inactive()) return;
         S.inflight.delete(i);
-        await pieces.del(S.job, i);
+        await pieces.del(job, i);
+        if (inactive()) return;
         S.sentCount++;
         S.sentBytes += blob.size;
         S.trouble = false;
@@ -118,6 +123,7 @@
         render();
         return;
       } catch (err) {
+        if (inactive()) return;
         S.inflight.delete(i);
         if (err.expired) { fail("The server no longer knows this recording, so it can't be sent. Please record again."); return; }
         S.trouble = true;
@@ -353,7 +359,7 @@
     if (!w || !h) return { ok: false, text: "" };
     if (h > w) return { ok: false, text: "Turn the phone sideways to carry on." };
     if (short >= 2160) return { ok: true, text: "Recording in 4K." };
-    if (short >= 1080) return { ok: true, text: `Recording in ${short}p: quick results, a little less accurate than 4K. For the most accurate report, film in 4K with the camera app and upload at home.` };
+    if (short >= 1080) return { ok: true, text: `Recording in ${short}p. The app may miss the ball at the far end. For more detail, film in 4K at 30 fps in your camera app and upload at home.` };
     return { ok: true, text: `This camera only gives ${short}p here, so the report will be less accurate. For a better report, film in 4K with the camera app and use "Upload video".` };
   }
 
@@ -647,25 +653,54 @@
     S.job = null;
   }
 
+  function recoverRecording(p, waiting, remote) {
+    // Never shrink a recording because its final piece disappeared. A page
+    // can close between IndexedDB delete and saving the new upload count.
+    const local = new Set(waiting.map(w => w.i));
+    if (local.size !== waiting.length || waiting.some(w => !Number.isInteger(w.i) || w.i < 0 || !w.size)) return null;
+    const total = waiting.reduce((n, w) => Math.max(n, w.i + 1), p.pieces);
+    const extra = waiting.filter(w => w.i >= p.pieces).reduce((n,w) => n + w.size, 0);
+    const left = waiting.reduce((n, w) => n + w.size, 0);
+    const size = p.size + extra;
+    if (!total || !(size > 0) || size < left) return null;
+    if (remote) {
+      const present = new Set(remote);
+      for (let i = 0; i < total; i++) if (!local.has(i) && !present.has(i)) return null;
+      if (remote.some(i => i >= total)) return null;
+    } else if (total !== (p.sentCount || 0) + local.size || size !== (p.sentBytes || 0) + left) {
+      return null;
+    }
+    return {...p, pieces: total, size, sentCount: total - local.size, sentBytes: size - left};
+  }
+
   async function checkUnsent() {
     let p = store.get(REC_KEY);
     if (!p || !p.jobId) return;
-    if (!p.pieces) { store.del(REC_KEY); return; }        // marked the court but never filmed
-    // Rebuilt from what is on the phone (the saved counts can be one piece behind):
-    // pieces = sent + waiting; a gap (a waiting piece numbered past that) means one was lost.
     const waiting = await pieces.list(p.jobId);
-    const total = (p.sentCount || 0) + waiting.length;
-    const lost = !total || waiting.some((w) => w.i >= total);
+    if (!p.pieces && !waiting.length) { store.del(REC_KEY); return; }
+    let recovered = recoverRecording(p, waiting);
+    if (!recovered) {
+      try {
+        const res = await fetch(`${backendUrl()}/api/upload/${p.jobId}/parts`, { cache: "no-store" });
+        if (res.ok) {
+          const saved = await res.json();
+          if (saved.job_id === p.jobId && Array.isArray(saved.parts)) recovered = recoverRecording(p, waiting, saved.parts);
+        }
+      } catch (err) { /* Keep both the recording and its metadata until we can verify it. */ }
+    }
+    if (S.job || store.get(REC_KEY)?.jobId !== p.jobId) return;
+    const lost = !recovered;
     const left = waiting.reduce((a, b) => a + b.size, 0);
-    p = { ...p, pieces: total, size: (p.sentBytes || 0) + left };
+    if (recovered) p = recovered;
     setMode(true);
     $("recordResume").classList.remove("hidden");
-    $("recordSendBtn").classList.toggle("hidden", lost);
+    $("recordSendBtn").classList.remove("hidden");
+    $("recordSendBtn").textContent = lost ? "Check again" : "Send it now";
     $("recordResumeText").innerHTML = lost
-      ? "<b>Unsent recording:</b> part of it was lost when the page closed, so it can't be sent."
+      ? "<b>Unsent recording</b> · Some pieces are unconfirmed. Reconnect and check again before discarding it."
       : `<b>Unsent recording</b> (${clock(p.elapsed || 0)} filmed, ${formatBytes(left)} still to send). ` +
         "Keep the signal on and press Send it now.";
-    $("recordSendBtn").onclick = () => resumeSending(p, waiting);
+    $("recordSendBtn").onclick = lost ? checkUnsent : () => { if (!S.job) resumeSending(p, waiting); };
   }
 
   function resumeSending(p, waiting) {
