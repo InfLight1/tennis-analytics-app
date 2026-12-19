@@ -96,18 +96,49 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     fps: the video's frame rate; when given, every pattern lists "moments"
     (seconds into the video where each of its points starts)."""
     events = events_df.sort_values(["rally_id", "frame"]).reset_index(drop=True)
-    outcomes = rally_outcomes.rally_outcomes(events)
+    outcomes = rally_outcomes.rally_outcomes(events, fps=fps or config.TRACKER_FRAME_RATE)
     per_point, score = scoring.score_match_near_far(outcomes, end_swaps)
     side_maps = _player_maps(per_point)
-    names = names or {}
-
     hits = events[events["event_type"] == "hit"]
-    n_hits = hits.groupby("rally_id").size()
-    rally_start = events.groupby("rally_id")["frame"].min()
-    rally_end = events.groupby("rally_id")["frame"].max()
+    depths = _hitter_depths(events, match_df, side_maps)
+    tracking = {}
+    for p in PLAYERS:
+        my_hits = [e.shot_type if isinstance(e.shot_type, str) else "unknown"
+                   for e in hits.itertuples()
+                   if side_maps.get(int(e.rally_id), {}).get(e.player_side) == p]
+        d = np.asarray(depths[p])
+        tracking[p] = {
+            "shot_mix": pd.Series(my_hits).value_counts().to_dict() if my_hits else {},
+            "position": {
+                "hits_with_position": int(len(d)),
+                "median_depth_behind_baseline_cm": None if not len(d) else int(np.median(d)),
+                "net_share_pct": None if not len(d) else _pct(int((d < -(NET_X - SERVICE_LINE)).sum()), len(d)),
+            },
+        }
+    result = _summarize(outcomes, per_point, score, tracking, names or {}, fps)
+    if fps:
+        # Store only the inputs needed to rescore, including the original end
+        # assignments. Changing a call must not swap the players on later clips.
+        fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
+                  "serve_fault", "start_frame", "end_frame", "n_hits"]
+        attempts = outcomes[fields].astype(object).where(outcomes[fields].notna(), None)
+        result["_review_basis"] = {
+            "fps": float(fps), "attempts": attempts.to_dict("records"),
+            "near": {str(k): v["near"] for k, v in side_maps.items()},
+        }
+    return result
+
+
+def _summarize(outcomes, per_point, score, tracking, names, fps):
+    """One computation for original and reviewed reports. Tracking measurements stay fixed."""
+    side_maps = _player_maps(per_point)
+    by_rally = outcomes.set_index("rally_id")
+    rally_start, rally_end = by_rally.start_frame, by_rally.end_frame
 
     # ---- one row per rally, in player terms --------------------------------
     rows = []
+    scored = set(per_point.loc[per_point.scored, "rally_id"])
+    after_match = {r.rally_id for r in per_point.itertuples() if "post_match_rally_ignored" in r.events}
     for o in outcomes.itertuples():
         rid = int(o.rally_id)
         m = side_maps.get(rid, {})
@@ -117,13 +148,20 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
             "serve_fault": bool(o.serve_fault),
             "server": server,
             "receiver": next((p for p in PLAYERS if server and p != server), None),
-            "winner": m.get(o.winner) if o.winner in ("near", "far") else None,
-            "loser": m.get(o.loser) if o.loser in ("near", "far") else None,
-            "shots": int(n_hits.get(rid, 0)),
+            # A single resolved side cannot identify both players. The
+            # scoreboard, clip labels and totals must agree on every call.
+            "winner": m.get(o.winner) if rid in scored else None,
+            "loser": m.get(o.loser) if rid in scored else None,
+            "shots": int(o.n_hits),
+            "manual": getattr(o, "manual", ""),
             "start_frame": int(rally_start.get(rid, 0)),
             "end_frame": int(rally_end.get(rid, 0)),
         })
     R = pd.DataFrame(rows)
+    reviewed = R[R.manual != ""]
+    if after_match:
+        R = R[~R.rally_id.isin(after_match)]
+        outcomes = outcomes[~outcomes.rally_id.isin(after_match)]
     points = R[R["winner"].isin(PLAYERS) & R["loser"].isin(PLAYERS)].copy()
     first_faults = R[R["reason"] == "first_serve_fault"]
     unconfirmed = R[R["reason"] == "serve_fault_unconfirmed"]
@@ -131,22 +169,15 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     def bucket(n):
         return "short" if n <= SHORT_MAX else "long" if n >= LONG_MIN else "medium"
     points["bucket"] = points["shots"].map(bucket)
-    # Second-serve points: the rally right after a first-serve fault by the
-    # same server. A serve-only fault that LOSES the point is a double fault
-    # even when its first fault went undetected (then that first fault is
-    # implied, so first-serve stats stay consistent: faults >= double faults).
-    prev = R.shift(1)
-    after_first = (prev["reason"] == "first_serve_fault") & (prev["server"] == R["server"])
-    points["after_first_fault"] = after_first.reindex(points.index).fillna(False).astype(bool)
+    # The same attempt order drives serve success and point results.
+    SA = rally_outcomes.serve_attempts(outcomes, fps=fps or config.TRACKER_FRAME_RATE)
     points["double_fault"] = points["serve_fault"] & (points["loser"] == points["server"])
-    points["second_serve"] = points["after_first_fault"] | points["double_fault"]
-    points["ace"] = (points["reason"] == "opponent_no_return") & (points["shots"] == 1) \
-        & (points["winner"] == points["server"])
-
-    depths = _hitter_depths(events, match_df, side_maps)
+    points["second_serve"] = points.rally_id.isin(SA.loc[SA.attempt == 2, "rally_id"])
+    points["ace"] = (points.manual == "ace") | (
+        (points.manual == "") & (points["reason"] == "opponent_no_return") & (points["shots"] == 1)
+        & (points["winner"] == points["server"]))
 
     # Every detected serve (not just decided points), in player terms.
-    SA = rally_outcomes.serve_attempts(outcomes)
     SA["player"] = [side_maps.get(int(r), {}).get(sv) for r, sv in zip(SA["rally_id"], SA["server"])]
     SA = SA[SA["player"].isin(PLAYERS) & (SA["result"] != "unknown")]
 
@@ -157,11 +188,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         lost = points[points["loser"] == p]
         served = points[points["server"] == p]
         returned = points[points["receiver"] == p]
-        # every served point starts with a first serve; detected first faults
-        # plus double faults whose first fault went unseen
         first_serves = len(served)
-        n_first_faults = int((first_faults["server"] == p).sum()
-                             + (served["double_fault"] & ~served["after_first_fault"]).sum())
         second_serve_pts = served[served["second_serve"]]
 
         own_errors = lost[(lost["reason"] == "opponent_error") & ~lost["double_fault"]]
@@ -170,13 +197,8 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         opp_errors = won[(won["reason"] == "opponent_error") & ~won["double_fault"]]
         beaten = lost[lost["reason"] == "opponent_no_return"]
 
-        my_hits = []
-        for e in hits.itertuples():
-            if side_maps.get(int(e.rally_id), {}).get(e.player_side) == p:
-                my_hits.append(e.shot_type if isinstance(e.shot_type, str) else "unknown")
-        mix = pd.Series(my_hits).value_counts().to_dict() if my_hits else {}
+        mix = tracking[p]["shot_mix"]
         rally_shots = sum(v for k, v in mix.items() if k != "serve")
-        d = np.array(depths[p]) if depths[p] else np.array([])
 
         my_sa = SA[SA["player"] == p]
         my_first = my_sa[my_sa["attempt"] == 1]
@@ -226,12 +248,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
             "shot_mix": {k: int(v) for k, v in mix.items()},
             # unreliable (see _playstyle) -- reported, never used for conclusions
             "volley_share_pct_unreliable": _pct(mix.get("volley", 0), rally_shots),
-            "position": {
-                "hits_with_position": int(len(d)),
-                "median_depth_behind_baseline_cm": None if not len(d) else int(np.median(d)),
-                # "at the net" = inside the service line
-                "net_share_pct": None if not len(d) else _pct(int((d < -(NET_X - SERVICE_LINE)).sum()), len(d)),
-            },
+            "position": tracking[p]["position"],
         }
         players[p] = {
             "id": p,
@@ -273,15 +290,20 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         players[p]["playstyle"] = _playstyle(stats)
 
     decided = len(points)
+    candidates = R[~R.reason.isin(["no_hit_detected", "between_points",
+                                  "first_serve_fault", "serve_fault_unconfirmed"])]
+    unresolved = candidates[~candidates.index.isin(points.index)]
     coverage = {
-        "rallies_detected": int(len(R)),
+        "rallies_detected": int(len(rows)),
+        "after_match": len(after_match),
+        "possible_points": len(candidates),
         "points_decided": int(decided),
         "first_serve_faults": int(len(first_faults)),
         "unconfirmed_serve_faults": int(len(unconfirmed)),
-        "rallies_undecided": int(len(R) - decided - len(first_faults) - len(unconfirmed)),
+        "rallies_undecided": len(unresolved),
         "notes": [
-            f"Point winner determined for {decided} of {len(R) - len(first_faults) - len(unconfirmed)} detected points "
-            f"({_pct(decided, len(R) - len(first_faults) - len(unconfirmed))}%); the rest are left out of every number below.",
+            f"Called a winner for {decided} of {len(candidates)} possible points. "
+            "Points without a winner are excluded from win and loss totals.",
             f"{len(unconfirmed)} missed serves couldn't be confirmed as first or second serves, so they aren't counted as "
             f"double faults or lost points.",
             "In/out calls for balls landing on the far half of the court are less precise "
@@ -289,6 +311,8 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
             "Where a player stands is only measured while they're at the end closest to the camera.",
         ],
     }
+    if after_match:
+        coverage["notes"].append(f"Excluded {len(after_match)} sequences after the match ended.")
     match = {
         "score": {"sets_won": score.get("sets_won"), "completed_sets": score.get("completed_sets"),
                   "match_winner": score.get("match_winner")},
@@ -298,6 +322,21 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
             "min_sample": {"occurrences": MIN_OCCURRENCES, "chances": MIN_SAMPLE}}
     if fps:
         out["points"] = _points_timeline(per_point, side_maps, rally_start, rally_end, fps)
+        groups = {"uncalled": unresolved, "uncertain_serve": unconfirmed,
+                  "first_fault": first_faults, "called": points,
+                  "reviewed": reviewed}
+        out["review"] = {}
+        for group, rows in groups.items():
+            if group != "reviewed":
+                rows = rows[rows.manual == ""]
+            clips = _review_clips(rows, fps)
+            for clip, row in zip(clips, rows.sort_values("start_frame").itertuples()):
+                clip.update(server=row.server if row.server in PLAYERS else None,
+                            winner=row.winner if row.winner in PLAYERS else None,
+                            ending=_ending(row))
+                if row.rally_id in after_match:
+                    clip["after_match"] = True
+            out["review"][group] = clips
     return out
 
 
@@ -307,6 +346,29 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
 # (Rudra, Nov 1: "a couple seconds back, but not a long time").
 CLIP_BEFORE_S = 3
 CLIP_AFTER_S = 2
+
+
+def _ending(row):
+    if row.manual:
+        return row.manual
+    if row.reason == "first_serve_fault":
+        return "first_fault"
+    if row.winner not in PLAYERS:
+        return None
+    if row.serve_fault:
+        return "double_fault"
+    if row.reason == "opponent_no_return":
+        return "ace" if row.ace else "winner"
+    return row.error_type if row.error_type in ("net", "long", "wide") else "out"
+
+
+def _review_clips(rows, fps):
+    """Keep each candidate separate. The last detected contact may precede the ending."""
+    return [{"rally_id": int(r.rally_id),
+             "moment": round(r.end_frame / fps, 1),
+             "clip": [max(0, round(r.start_frame / fps - CLIP_BEFORE_S, 1)),
+                      round(r.end_frame / fps + 4, 1)]}
+            for r in rows.sort_values("start_frame").itertuples()]
 
 
 def _moments(rows, fps):

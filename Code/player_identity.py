@@ -16,7 +16,8 @@ their average in-rally court position:
     "near" -- average table_x closer to the near baseline (x=0)
     "far"  -- average table_x closer to the far baseline (x=TABLE_W)
 Recomputed fresh every rally directly from real position data --
-immune to ID churn by construction.
+immune to ID churn by construction. In doubles each court half supports
+two concurrent players. A side label represents the whole team.
 
 near/far tells us WHERE a player stood, not WHO they are across rallies.
 Converting near/far into a stable identity (player_1/player_2) is
@@ -110,6 +111,82 @@ def _frame_count_candidate(window, eligible):
     return int(near_id), int(far_id), None
 
 
+def _singles_handoff(window, eligible, hit_counts, duration):
+    """Join successive IDs only when court halves provide independent evidence."""
+    if len(eligible) < 3 or set(eligible.index) != set(hit_counts.index):
+        return None
+    seen = {"near": set(), "far": set()}
+    labels = {}
+    for tid, group in window[window.track_id.isin(eligible.index)].groupby("track_id"):
+        if group.table_x.max() < config.NET_POSITION_OFFSET:
+            side = "near"
+        elif group.table_x.min() > config.NET_POSITION_OFFSET:
+            side = "far"
+        else:
+            return None
+        frames = set(group.frame)
+        # One shared frame is possible during a tracker handoff.
+        if len(frames & seen[side]) > 1:
+            return None
+        seen[side].update(frames)
+        labels[f"track_{int(tid)}"] = side
+    if len(seen["near"] & seen["far"]) < 0.8 * duration:
+        return None
+    return labels
+
+
+def _doubles_labels(players, bounds):
+    """Assign teams by their feet, independent of which partner hits the ball.
+
+    An airborne ball can project across the net. The two tracks with the
+    most observations can both belong to the same team. Prefer long tracks
+    on each half and allow new IDs after a dropout or chunk boundary.
+    """
+    from collections import Counter
+    labels, qa = {}, []
+    net = config.NET_POSITION_OFFSET
+    for rid, span in bounds.iterrows():
+        window = players[players.frame.between(span.start_frame, span.end_frame)]
+        candidates = []
+        for tid, group in window.groupby("track_id"):
+            if tid < 0:
+                continue
+            frames = set(group.frame)
+            if len(frames) < MIN_FRAMES:
+                continue
+            # Exclude adjacent courts. Allow a player one alley width of
+            # running room beyond the outer doubles sideline.
+            margin = 2 * config.DOUBLES_ALLEY
+            if not -margin <= group.table_y.median() <= config.TABLE_H + margin:
+                continue
+            # IDs spanning a change of ends cannot identify one team here.
+            if (group.table_x < net).mean() >= 0.9:
+                side = "near"
+            elif (group.table_x > net).mean() >= 0.9:
+                side = "far"
+            else:
+                continue
+            candidates.append((side, int(tid), frames))
+
+        mapping = {}
+        occupied = {"near": Counter(), "far": Counter()}
+        for side, tid, frames in sorted(candidates, key=lambda c: -len(c[2])):
+            if any(occupied[side][f] >= 2 for f in frames):
+                continue
+            mapping[f"track_{tid}"] = side
+            occupied[side].update(frames)
+        both = set(mapping.values()) == {"near", "far"}
+        if both:
+            labels[rid] = mapping
+        # Both teams represented does not imply four players stayed visible.
+        complete = sum(n == 2 and occupied["far"][f] == 2 for f, n in occupied["near"].items())
+        qa.append(dict(rally_id=rid, resolved=both, n_candidate_tracks=len(candidates),
+                       reason=None if both else "missing_team", cross_check="doubles_court_halves",
+                       hit_attributed_top_tracks=None, four_visible_frames=complete,
+                       rally_frames=int(span.end_frame - span.start_frame + 1)))
+    return labels, pd.DataFrame(qa)
+
+
 def compute_rally_near_far_labels(match_data_df, events_df):
     """Returns (labels, qa_df) -- see module docstring.
 
@@ -133,6 +210,8 @@ def compute_rally_near_far_labels(match_data_df, events_df):
     bounds = _rally_bounds(events_df)
     players = match_data_df[match_data_df["type"] == "player"].copy()
     players = players.dropna(subset=["track_id", "table_x", "table_y"])
+    if config.MATCH_TYPE == "doubles":
+        return _doubles_labels(players, bounds)
     hit_counts_by_rally = _hit_attribution_counts(events_df)
 
     labels = {}
@@ -182,6 +261,15 @@ def compute_rally_near_far_labels(match_data_df, events_df):
             continue
         if hit_counts.sum() < MIN_ATTRIBUTED_HITS_FOR_CROSS_CHECK:
             _keep_frame_count("insufficient_hit_data")
+            continue
+
+        handoff = _singles_handoff(window, eligible, hit_counts, end - start + 1)
+        if handoff:
+            labels[rally_id] = handoff
+            qa_rows.append({"rally_id": rally_id, "resolved": True,
+                            "n_candidate_tracks": n_candidates, "reason": None,
+                            "cross_check": "singles_track_handoff",
+                            "hit_attributed_top_tracks": top_tracks_note})
             continue
 
         top2_hits = hit_counts.head(2)
@@ -319,6 +407,11 @@ def relabel_events_to_near_far(events_df, labels):
     sides = []
     for i, (rid, val) in enumerate(zip(out["rally_id"], out["player_side"])):
         mapping = labels.get(rid)
+        if config.MATCH_TYPE == "doubles" and isinstance(val, str) and val.startswith("track_"):
+            # A high volley can appear to be on the other half in the image.
+            # Missing feet evidence must not turn that into an opponent's hit.
+            sides.append((mapping or {}).get(val, "unknown"))
+            continue
         if mapping is None or val in mapping or not isinstance(val, str) or not val.startswith("track_"):
             sides.append(mapping.get(val, val) if mapping else val)
             continue

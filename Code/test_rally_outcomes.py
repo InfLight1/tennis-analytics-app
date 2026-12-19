@@ -71,5 +71,20 @@ if __name__ == "__main__":
           list(o.loc[[3, 5], "reason"]) == ["between_points", "between_points"])
     check("real points around them are kept", o.loc[[1, 2, 4, 6, 7], "winner"].eq("near").all())
 
+    for side, start, landing, second in (("far", 2400, 900, -80), ("near", 0, 1500, 2500)):
+        rows = [ev(1, 0, "hit", side, start, 300), ev(1, 21, "bounce", None, landing, 300, True),
+                ev(1, 50, "bounce", None, second, 290, False)]
+        o = outcomes(rows).loc[1]
+        check(f"{side} serve in, second bounce long is unreturned",
+              o.winner == side and not o.serve_fault and o.final_table_x == landing)
+        for field in ({"estimated": True}, {"pos_source": "interpolated"}, {"frame": 200},
+                      {"table_y": -1400}, {"table_x": 2500 if side == "far" else -80}):
+            changed = rows[:-1] + [{**rows[-1], **field}]
+            check(f"{side} no double bounce inference for {field}",
+                  ro._terminal_landing(pd.DataFrame(changed)).name == 2)
+    rows = [ev(1, 0, "hit", "far", 2500, 400), ev(1, 21, "bounce", None, 330, 400, True),
+            ev(1, 45, "bounce", None, -80, 390, False)]
+    check("serve long on first landing is still a fault", bool(outcomes(rows).loc[1, "serve_fault"]))
+
     print("\nAll rally-outcome checks passed." if not FAILED else f"\n{len(FAILED)} check(s) FAILED")
     sys.exit(1 if FAILED else 0)

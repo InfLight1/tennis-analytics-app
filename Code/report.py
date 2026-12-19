@@ -193,6 +193,19 @@ def build_recommendations(priority_df, known_players=None,
 # Orchestration
 # ---------------------------------------------------------------------------
 
+def _report_events(events, fps):
+    """Keep unidentified contacts in rally timing without inventing players."""
+    events = events.copy()
+    side = events["player_side"].astype(object)
+    unresolved = (side.isna() | side.isin(["unknown", "unknown_opponent"])
+                  | side.astype("string").str.startswith("track_", na=False))
+    events["player_side"] = side.mask(unresolved, None)
+    hits = events.loc[unresolved & events.event_type.eq("hit")].sort_values("frame")
+    review = [{"rally_id": int(hit.rally_id), "frame": int(hit.frame),
+               "seconds": round(hit.frame / fps, 3)} for hit in hits.itertuples()]
+    return events, review
+
+
 def generate_report(events_csv, player_csv=None,
                      json_path=REPORT_JSON_PATH, summary_path=REPORT_SUMMARY_PATH):
     """
@@ -206,8 +219,10 @@ def generate_report(events_csv, player_csv=None,
     and prioritization.py's ranked priority table (new) -- see module
     docstring for the resulting JSON shape change.
     """
-    stats_report = match_stats.generate_stats_report(events_csv, player_csv=player_csv)
-    outcomes_report = rally_outcomes.generate_outcomes_report(events_csv)
+    events, review = _report_events(pd.read_csv(events_csv), config.TRACKER_FRAME_RATE)
+    stats_report = match_stats.generate_stats_report(events, player_csv=player_csv)
+    stats_report["unassigned_hits"] = review
+    outcomes_report = rally_outcomes.generate_outcomes_report(events)
     priority_df, priority_notes = prioritization.build_priority_table(stats_report, outcomes_report)
 
     known_players = []
@@ -244,6 +259,16 @@ def _build_summary_text(report, recommendations, data_quality_notes):
     instead of a static placeholder.
     """
     lines = ["TENNIS MATCH ANALYSIS -- SUMMARY REPORT", "=" * 40, ""]
+    review = report.get("unassigned_hits", [])
+    if review:
+        lines.append("HITS TO REVIEW")
+        lines.append(f"  {len(review)} hits could not be assigned to a player. Player totals exclude them.")
+        for hit in review[:10]:
+            minute, second = divmod(int(hit["seconds"]), 60)
+            lines.append(f"  {minute}:{second:02d}  Rally {hit['rally_id']}")
+        if len(review) > 10:
+            lines.append(f"  {len(review)-10} more hits in the full report.")
+        lines.append("")
 
     rally_summary = report["rally_lengths"]["summary"]
     if rally_summary:

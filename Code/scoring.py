@@ -238,7 +238,7 @@ def score_match_near_far(outcomes_df, end_swaps=None):
         already_ambiguous = raw_winner in UNKNOWN_LABELS or raw_loser in UNKNOWN_LABELS
         identity_gap = (
             not already_ambiguous
-            and (raw_winner not in POSITIONAL or raw_loser not in POSITIONAL)
+            and (raw_winner not in POSITIONAL or raw_loser not in POSITIONAL or raw_winner == raw_loser)
         )
         resolvable = not already_ambiguous and not identity_gap
 

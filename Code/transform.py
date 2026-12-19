@@ -148,6 +148,23 @@ def _project_unclipped(px, py, M):
     return float(tx), float(ty)
 
 
+def _project_positions(x, y, matrix, width, height, margin, side_margin=None):
+    """Project all present rows once. Return clipped and raw coordinates in row order."""
+    points = np.column_stack((x, y)).astype(np.float32, copy=False)
+    projected = np.full(points.shape, np.nan, dtype=np.float64)
+    valid = np.isfinite(points).all(axis=1)
+    if valid.any():
+        projected[valid] = cv2.perspectiveTransform(points[valid, None, :], matrix)[:, 0, :]
+    if side_margin is None:
+        side_margin = margin
+    tx, ty = projected.T
+    inside = ((tx >= -margin) & (tx <= width + margin)
+              & (ty >= -side_margin) & (ty <= height + side_margin))
+    clipped = projected.copy()
+    clipped[~inside] = np.nan
+    return clipped, projected
+
+
 def interpolate_and_transform(
     raw_csv_path,
     matrix_path,
@@ -206,17 +223,10 @@ def interpolate_and_transform(
 
     # ── Apply transform to ball positions ─────────────────────────────────
     print("Applying perspective transform to ball positions...")
-    ball_table = ball_df.apply(
-        lambda r: pd.Series(_to_table_coords(r["pixel_x"], r["pixel_y"], M, table_w, table_h, off_table_margin)),
-        axis=1,
-    )
-    ball_df["table_x"] = ball_table[0]
-    ball_df["table_y"] = ball_table[1]
-    ball_proj = ball_df.apply(
-        lambda r: pd.Series(_project_unclipped(r["pixel_x"], r["pixel_y"], M)), axis=1,
-    )
-    ball_df["proj_x"] = ball_proj[0]
-    ball_df["proj_y"] = ball_proj[1]
+    ball_table, ball_proj = _project_positions(
+        ball_df["pixel_x"], ball_df["pixel_y"], M, table_w, table_h, off_table_margin)
+    ball_df[["table_x", "table_y"]] = ball_table
+    ball_df[["proj_x", "proj_y"]] = ball_proj
 
     # ── Apply transform to player positions ───────────────────────────────
     # Uses each player's foot point (bottom-center of their box), not the
@@ -226,16 +236,11 @@ def interpolate_and_transform(
     # position systematically past the true baseline.
     print("Applying perspective transform to player positions...")
     player_df = df[df["type"] == "player"].copy()
-    foot_points = player_df.apply(
-        lambda r: pd.Series(_foot_point(r["x1"], r["x2"], r["y2"])), axis=1
-    )
-    player_table = pd.DataFrame({0: foot_points[0], 1: foot_points[1]}).apply(
-        lambda r: pd.Series(_to_table_coords(r[0], r[1], M, table_w, table_h,
-                                             config.PLAYER_BASELINE_MARGIN, config.PLAYER_SIDE_MARGIN)),
-        axis=1,
-    )
-    player_df["table_x"] = player_table[0]
-    player_df["table_y"] = player_table[1]
+    foot_x = (player_df["x1"] + player_df["x2"]) / 2
+    player_table, _ = _project_positions(
+        foot_x, player_df["y2"], M, table_w, table_h,
+        config.PLAYER_BASELINE_MARGIN, config.PLAYER_SIDE_MARGIN)
+    player_df[["table_x", "table_y"]] = player_table
 
     # ── Merge back together ────────────────────────────────────────────────
     final_df = pd.concat([ball_df, player_df]).sort_values(["frame", "type"]).reset_index(drop=True)

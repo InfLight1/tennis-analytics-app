@@ -43,11 +43,15 @@ def classify_error_type(hit_table_x, bounce_table_x, bounce_table_y, hitter_side
 
     hit_side_near = hit_table_x < NET_X
     bounce_side_near = bounce_table_x < NET_X
+    # A measured landing outside the sideline beside the net is wide.
+    # A detected impact on the net itself is handled before this function.
+    y_lo, y_hi = config.rally_width_bounds()
+    if 0 <= bounce_table_x <= COURT_W and (bounce_table_y < y_lo - TOL or bounce_table_y > y_hi + TOL):
+        return "wide"
     if hit_side_near == bounce_side_near:
         return "net"
     if bounce_table_x < 0 or bounce_table_x > COURT_W:
         return "long"
-    y_lo, y_hi = config.rally_width_bounds()   # alleys count in doubles
     if bounce_table_y < y_lo or bounce_table_y > y_hi:
         return "wide"
     return "unclassified"
@@ -137,6 +141,9 @@ def serve_fault(g):
     serve, first = g.iloc[0], g.iloc[1]
     if serve["player_side"] not in OTHER_SIDE or first["event_type"] != "bounce":
         return None
+    estimated = first.get("estimated", False)
+    if (pd.notna(estimated) and estimated) or first.get("pos_source", "measured") == "interpolated":
+        return None
     if first["frame"] - serve["frame"] > SERVE_MAX_FLIGHT_FRAMES:
         return None
     x, y = first["table_x"], first["table_y"]
@@ -168,6 +175,39 @@ def serve_fault(g):
     return None
 
 
+def _terminal_landing(g):
+    """A legal first landing stands when the ball bounces again past the baseline.
+
+    Only collapse a measured pair after the last stroke, travelling downcourt
+    on the receiver's half. A lateral reversal can be a missed return hit.
+    """
+    last = g.iloc[-1]
+    if len(g) < 3 or last["event_type"] != "bounce":
+        return last
+    hit, first = g.iloc[-3], g.iloc[-2]
+    if hit["event_type"] != "hit" or first["event_type"] != "bounce":
+        return last
+    if hit["player_side"] not in OTHER_SIDE:
+        return last
+    for b in (first, last):
+        if (pd.isna(b.get("estimated", False)) or b.get("estimated", False)
+                or pd.isna(b.get("pos_source", "measured")) or b.get("pos_source", "measured") != "measured"
+                or pd.isna(b.get("in_bounds")) or pd.isna(b["table_x"]) or pd.isna(b["table_y"])):
+            return last
+    if not first["in_bounds"] or last["in_bounds"]:
+        return last
+    if not 0 < last["frame"] - first["frame"] <= SERVE_MAX_FLIGHT_FRAMES:
+        return last
+    near = hit["player_side"] == "near"
+    depth = (first["table_x"] - NET_X) * (1 if near else -1)
+    beyond = last["table_x"] - COURT_W if near else -last["table_x"]
+    if depth <= TOL or beyond <= TOL:
+        return last
+    if abs(last["table_y"] - first["table_y"]) > abs(last["table_x"] - first["table_x"]):
+        return last
+    return first
+
+
 def _classify_rally_ending(g):
     if not bool(g.iloc[0].get("has_hit", True)):
         return {"winner": None, "loser": None, "reason": "no_hit_detected",
@@ -182,7 +222,7 @@ def _classify_rally_ending(g):
                 "reason": "opponent_error", "error_type": fault,
                 "final_table_x": g.iloc[1]["table_x"], "final_table_y": g.iloc[1]["table_y"]}
 
-    last = g.iloc[-1]
+    last = _terminal_landing(g)
 
     if last["event_type"] == "net":
         # Ball stopped by the net (analysis.detect_net_events): the last hitter loses.
@@ -215,6 +255,15 @@ def _classify_rally_ending(g):
         return {"winner": None, "loser": None, "reason": "ambiguous",
                 "error_type": None, "final_table_x": None, "final_table_y": None}
 
+    # An in-bounds landing back on the hitter's own half cannot establish
+    # a winner. We may have missed a return or assigned the wrong hitter.
+    side = hitter["player_side"]
+    if in_bounds and pd.notna(final_x) and (
+            (side == "near" and final_x < NET_X - TOL) or
+            (side == "far" and final_x > NET_X + TOL)):
+        return {"winner": None, "loser": None, "reason": "ambiguous",
+                "error_type": None, "final_table_x": final_x, "final_table_y": final_y}
+
     other_hits = g[
         (g["event_type"] == "hit")
         & g["player_side"].notna()
@@ -241,13 +290,16 @@ def _classify_rally_ending(g):
                 "final_table_x": final_x, "final_table_y": final_y}
 
 
-def rally_outcomes(events_df):
+def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE):
     rows = []
     for rally_id, group in events_df.groupby("rally_id"):
         g = group.sort_values("frame").reset_index(drop=True)
-        outcome = _classify_rally_ending(g)
-
         hits = g[g["event_type"] == "hit"]
+        # A ball bounced before the toss is neither the service contact nor
+        # the landing. Keep raw events intact for diagnostics.
+        if len(hits):
+            g = g.iloc[hits.index[0]:].reset_index(drop=True)
+        outcome = _classify_rally_ending(g)
         server = hits.iloc[0]["player_side"] if len(hits) else None
 
         rows.append({
@@ -267,7 +319,7 @@ def rally_outcomes(events_df):
         })
     out = pd.DataFrame(rows)
     if TWO_SERVES and len(out):
-        out = mark_first_serve_faults(out)
+        out = mark_first_serve_faults(out, fps)
     if DROP_BETWEEN_POINT_FEEDS and len(out):
         out = drop_between_point_feeds(out)
     return out
@@ -299,22 +351,35 @@ def drop_between_point_feeds(out):
     return out
 
 
+def follows_fault(start_frame, end_frame, fps):
+    """A new toss takes time. Two fragments of one net contact cannot lose a point."""
+    return MIN_SERVE_GAP_S * fps <= start_frame - end_frame <= SECOND_SERVE_MAX_GAP_S * fps
+
+
 def mark_first_serve_faults(out, fps=config.TRACKER_FRAME_RATE):
     """Re-label first-serve faults (see TWO_SERVES): reason
     'first_serve_fault', no winner/loser, error_type kept. A fault right
     after a first fault by the same server is a double fault and keeps its
     point."""
     out = out.sort_values("start_frame").reset_index(drop=True)
-    max_gap = SECOND_SERVE_MAX_GAP_S * fps
     pending = None                                  # (server, end_frame) of an open first fault
     for i, r in out.iterrows():
         nxt = out.iloc[i + 1] if i + 1 < len(out) else None
+        manual = r.get("manual", "")
+        if manual:
+            # A review can change the sequence. Only a confirmed first
+            # fault can open a second-serve opportunity for the next clip.
+            pending = (r["server"], r["end_frame"]) if manual == "first_fault" else None
+            continue
         if r["serve_fault"]:
-            if pending is not None and pending[0] == r["server"] and r["start_frame"] - pending[1] <= max_gap:
+            if pending is not None and pending[0] == r["server"] and follows_fault(r["start_frame"], pending[1], fps):
+                if r["reason"] in ("serve_fault_unconfirmed", "first_serve_fault"):
+                    out.loc[i, ["reason", "winner", "loser"]] = ["opponent_error", OTHER_SIDE[r["server"]], r["server"]]
                 pending = None                      # second serve also missed: double fault, point stands
                 continue
             serves_again = (nxt is not None and nxt["server"] == r["server"]
-                            and nxt["start_frame"] - r["end_frame"] <= max_gap)
+                            and nxt.get("manual", "") != "first_fault"
+                            and follows_fault(nxt["start_frame"], r["end_frame"], fps))
             if serves_again:
                 out.loc[i, ["winner", "loser"]] = None
                 out.loc[i, "reason"] = "first_serve_fault"
@@ -393,7 +458,7 @@ def per_shot_outcomes(events_df):
 
 
 def generate_outcomes_report(events_csv):
-    events_df = pd.read_csv(events_csv)
+    events_df = events_csv if isinstance(events_csv, pd.DataFrame) else pd.read_csv(events_csv)
     outcomes_df = rally_outcomes(events_df)
 
     real_rallies = outcomes_df[outcomes_df["reason"] != "no_hit_detected"]
@@ -445,31 +510,45 @@ def serve_attempts(outcomes_df, fps=config.TRACKER_FRAME_RATE):
     result: "fault" (serve-only fault: first, double or unconfirmed),
             "in" (the return was hit, or an unreturned serve), or
             "unknown" (only the serve was seen and the outcome is unclear).
-    attempt: 2 if it follows a first-serve fault by the same server within
-             SECOND_SERVE_MAX_GAP_S, else 1. An unconfirmed lone fault counts
-             as a first serve (most faults are)."""
+    attempt: 2 after a first fault by the same server, 1 otherwise.
+             0 for a missed serve of unknown order. It must not silently
+             depress the first-serve percentage or start a second serve."""
     o = outcomes_df.sort_values("start_frame").reset_index(drop=True)
     rows, prev = [], None
+    confirmed = set()
     for r in o.itertuples():
+        if r.reason in ("between_points", "no_hit_detected"):
+            continue
         if r.server not in OTHER_SIDE:
             prev = None
             continue
         shots = getattr(r, "n_hits", None)
+        manual = getattr(r, "manual", "")
+        # Keep confirmed serve pairs together through the later feed filter.
+        double_fault = bool(r.serve_fault) and r.reason == "opponent_error"
+        if manual or double_fault or r.reason == "first_serve_fault":
+            confirmed.add(r.rally_id)
         fault = bool(r.serve_fault) or r.reason in ("first_serve_fault", "serve_fault_unconfirmed")
         if fault:
             result = "fault"
-        elif r.reason == "no_hit_detected":
-            result = "unknown"
-        elif shots is not None and shots >= 2:
+        elif manual or (shots is not None and shots >= 2):
             result = "in"
         elif r.reason == "opponent_no_return":
             result = "in"
         else:
             result = "unknown"
         second = (prev is not None and prev["server"] == r.server and prev["result"] == "fault"
-                  and prev["attempt"] == 1 and r.start_frame - prev["end"] <= SECOND_SERVE_MAX_GAP_S * fps)
+                  and prev["attempt"] == 1 and follows_fault(r.start_frame, prev["end"], fps))
+        if r.reason == "serve_fault_unconfirmed":
+            attempt = 0
+        elif r.reason == "first_serve_fault":
+            attempt = 1
+        else:
+            attempt = 2 if double_fault or second else 1
+        if attempt == 2:
+            confirmed.add(r.rally_id)
         row = {"rally_id": r.rally_id, "start_frame": r.start_frame, "end": r.end_frame,
-               "server": r.server, "result": result, "attempt": 2 if second else 1}
+               "server": r.server, "result": result, "attempt": attempt}
         rows.append(row)
         prev = row
     df = pd.DataFrame(rows, columns=["rally_id", "start_frame", "end", "server", "result", "attempt"])
@@ -478,7 +557,7 @@ def serve_attempts(outcomes_df, fps=config.TRACKER_FRAME_RATE):
     # dribbling off the net or being picked up).
     keep, last_end = [], None
     for r in df.itertuples():
-        keep.append(last_end is None or r.start_frame - last_end >= MIN_SERVE_GAP_S * fps)
+        keep.append(r.rally_id in confirmed or last_end is None or r.start_frame - last_end >= MIN_SERVE_GAP_S * fps)
         if keep[-1]:
             last_end = r.end
     df = df[keep].reset_index(drop=True)
@@ -489,6 +568,8 @@ def serve_attempts(outcomes_df, fps=config.TRACKER_FRAME_RATE):
     while len(df) >= 3:
         s = df["server"].tolist()
         def odd(i):            # most of the 2 serves either side came from the other end
+            if df.at[i, "rally_id"] in confirmed:
+                return 0
             nb = s[max(0, i - 2):i] + s[i + 1:i + 3]
             return sum(x != s[i] for x in nb) / len(nb) if len(nb) >= 2 else 0
         scores = [odd(i) for i in range(len(s))]

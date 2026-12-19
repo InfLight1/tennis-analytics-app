@@ -63,18 +63,23 @@ def _remove_static_clutter(df, window, radius, min_hits):
 def _link(df, max_gap, dup_px, base_gate, speed_gate_frac, max_step_px):
     """Greedy online linking, frame by frame. Returns a track id per row."""
     track_of = np.full(len(df), -1, dtype=int)
-    tracks = []  # dicts: last_f, x, y, vx, vy, n
-    by_frame = {f: g for f, g in df.groupby("frame")}
-    for f in sorted(by_frame):
-        g = by_frame[f]
-        idxs = g.index.to_numpy()
-        cx = g["pixel_x"].to_numpy()
-        cy = g["pixel_y"].to_numpy()
+    if df.empty:
+        return track_of
+    # Keep only tracks that can still match. Never reuse IDs, since later
+    # scoring groups all positions from a track, including after it expires.
+    tracks = {}
+    next_id = 0
+    frames = df["frame"].to_numpy()
+    xs, ys = df["pixel_x"].to_numpy(), df["pixel_y"].to_numpy()
+    order = np.argsort(frames, kind="stable")
+    boundaries = np.flatnonzero(np.diff(frames[order])) + 1
+    for idxs in np.split(order, boundaries):
+        f = frames[idxs[0]]
+        cx, cy = xs[idxs], ys[idxs]
         pairs = []
-        for ti, t in enumerate(tracks):
+        tracks = {ti: t for ti, t in tracks.items() if f - t["last_f"] <= max_gap}
+        for ti, t in tracks.items():
             dt = f - t["last_f"]
-            if dt < 1 or dt > max_gap:
-                continue
             speed = np.hypot(t["vx"], t["vy"])
             px, py = t["x"] + t["vx"] * dt, t["y"] + t["vy"] * dt
             d_pred = np.hypot(cx - px, cy - py)
@@ -106,12 +111,13 @@ def _link(df, max_gap, dup_px, base_gate, speed_gate_frac, max_step_px):
                 t["vy"] = (cy[k] - t["y"]) / dt
             t["x"], t["y"], t["last_f"] = cx[k], cy[k], f
             t["n"] += 1
-            track_of[df.index.get_loc(idxs[k])] = ti
+            track_of[idxs[k]] = ti
         for k in range(len(idxs)):
             if k in used_c:
                 continue
-            tracks.append({"last_f": f, "x": cx[k], "y": cy[k], "vx": 0.0, "vy": 0.0, "n": 1})
-            track_of[df.index.get_loc(idxs[k])] = len(tracks) - 1
+            tracks[next_id] = {"last_f": f, "x": cx[k], "y": cy[k], "vx": 0.0, "vy": 0.0, "n": 1}
+            track_of[idxs[k]] = next_id
+            next_id += 1
     return track_of
 
 

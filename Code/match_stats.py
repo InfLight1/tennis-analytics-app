@@ -312,7 +312,7 @@ def generate_stats_report(events_csv, player_csv=None):
     """Runs all metrics and returns a dict ready for report.py to format.
     player_csv is optional (only needed for court_coverage) since it depends
     on transform output that doesn't exist yet -- pass None to skip."""
-    events_df = pd.read_csv(events_csv)
+    events_df = events_csv if isinstance(events_csv, pd.DataFrame) else pd.read_csv(events_csv)
 
     report = {
         "shot_placement": shot_placement_stats(events_df),

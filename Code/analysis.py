@@ -499,9 +499,16 @@ def find_unresolved_gaps(ball_df, start_frame, end_frame, min_gap=UNRESOLVED_GAP
     return gaps
 
 
-def estimate_gap_bounce(ball_df, pre_frame, post_frame, velocity_lookback=3):
-    pre = ball_df[ball_df["frame"] <= pre_frame].dropna(subset=["pixel_y"]).tail(velocity_lookback)
-    post = ball_df[ball_df["frame"] >= post_frame].dropna(subset=["pixel_y"]).head(velocity_lookback)
+def estimate_gap_bounce(ball_df, pre_frame, post_frame, velocity_lookback=3, visible=None):
+    # Only the closest visible observations on each side enter the fit.
+    # load_data orders frames. Filter once for the whole recording.
+    if visible is None:
+        visible = ball_df.dropna(subset=["pixel_y"]).sort_values("frame", kind="stable")
+    frames = visible["frame"].to_numpy()
+    left = frames.searchsorted(pre_frame, side="right")
+    right = frames.searchsorted(post_frame)
+    pre = visible.iloc[max(0, left - velocity_lookback):left]
+    post = visible.iloc[right:right + velocity_lookback]
 
     gap_len = post_frame - pre_frame
     frac = 0.5
@@ -712,14 +719,19 @@ def detect_events_impulse(ball_df, player_df, start_frame, end_frame):
 
     K = IMPULSE_FIT_FRAMES
     impulse = np.zeros(len(F))
-    for i, f in enumerate(F):
-        mb = (F >= f - K) & (F <= f)
-        ma = (F >= f) & (F <= f + K)
+    # Search once for the local windows. Building two full-match boolean
+    # masks for every observation made the fit quadratic in video length.
+    fit_start, fit_end = F.searchsorted(F - K), F.searchsorted(F + K, side="right")
+    first, after = F.searchsorted(F), F.searchsorted(F, side="right")
+    size_start, size_end = F.searchsorted(F - 5), F.searchsorted(F + 5, side="right")
+    for i in range(len(F)):
+        mb = slice(fit_start[i], after[i])
+        ma = slice(first[i], fit_end[i])
         if not (side_ok(mb) and side_ok(ma)):
             continue
         dvx = _slope(F[ma], X[ma]) - _slope(F[mb], X[mb])
         dvy = _slope(F[ma], Y[ma]) - _slope(F[mb], Y[mb])
-        size = np.median(S[(F >= f - 5) & (F <= f + 5)])
+        size = np.median(S[size_start[i]:size_end[i]])
         impulse[i] = np.hypot(dvx, dvy) / max(size, 1.0)
 
     accepted = []
@@ -734,12 +746,17 @@ def detect_events_impulse(ball_df, player_df, start_frame, end_frame):
             return None
         return _slope(F[m], Y[m]) / size
 
+    if USE_OVERHEAD_HITS:
+        eligible = player_df.dropna(subset=["table_x"]) if "table_x" in player_df else player_df
+        eligible = eligible.sort_values("frame", kind="stable")
+        player_frames = eligible["frame"].to_numpy()
+        player_boxes = list(eligible[["track_id", "x1", "y1", "x2", "y2"]].itertuples(index=False)) if len(eligible) else []
+
     def overhead_player(frame, bx, by, size):
         """Track id of a player the ball is above (serve/smash contact), else None."""
-        near = player_df[(player_df["frame"] >= frame - 2) & (player_df["frame"] <= frame + 2)]
-        if "table_x" in near.columns:
-            near = near[near["table_x"].notna()]
-        for r in near.itertuples():
+        lo = player_frames.searchsorted(frame - 2)
+        hi = player_frames.searchsorted(frame + 2, side="right")
+        for r in player_boxes[lo:hi]:
             if pd.isna(r.track_id):
                 continue
             w, h = r.x2 - r.x1, r.y2 - r.y1
@@ -979,7 +996,7 @@ def detect_toss_gap_hits(ball_df, tosses, existing_hits):
 def _net_stall_at(F, X, Y, PX, f):
     """True if the ball (real detections F/X/Y/PX) runs into the net band
     and stalls starting at frame f -- see USE_NET_EVENTS."""
-    pre = np.where((F >= f - 6) & (F < f))[0]
+    pre = np.arange(F.searchsorted(f - 6), F.searchsorted(f))
     if len(pre) < 2:
         return False
     pre_speed = np.hypot(X[pre[-1]] - X[pre[0]], Y[pre[-1]] - Y[pre[0]]) / max(F[pre[-1]] - F[pre[0]], 1)
@@ -988,20 +1005,33 @@ def _net_stall_at(F, X, Y, PX, f):
     # Arrival: across the image (near hitter's ball) or down it (far
     # hitter's ball, coming toward the camera). A dead ball bouncing in
     # place arrives UP the image, rising off its bounce.
-    approach = np.where((F >= f - 10) & (F <= f))[0]
+    approach = np.arange(F.searchsorted(f - 10), F.searchsorted(f, side="right"))
     dx = abs(X[approach[-1]] - X[approach[0]])
     dy = Y[approach[-1]] - Y[approach[0]]
     if dx < NET_STALL_MIN_APPROACH_PX and dy < NET_STALL_MIN_APPROACH_PX:
         return False
-    post = np.where((F >= f) & (F <= f + NET_STALL_WINDOW))[0]
-    if len(post) < NET_STALL_MIN_POINTS:
+    post = slice(F.searchsorted(f), F.searchsorted(f + NET_STALL_WINDOW, side="right"))
+    if post.stop - post.start < NET_STALL_MIN_POINTS:
+        return False
+    # A short burst followed by a blind stretch can be a ball still
+    # travelling over the net. Require observations spanning at least half
+    # the window, without a hole that long in the middle.
+    observed = F[post]
+    if observed[-1] - observed[0] < NET_STALL_WINDOW / 2 or np.diff(observed).max() >= NET_STALL_WINDOW / 2:
         return False
     if np.ptp(X[post]) > NET_STALL_MAX_X_RANGE_PX or np.ptp(Y[post]) > NET_STALL_MAX_Y_RANGE_PX:
         return False
-    if Y[post[-1]] - Y[post[0]] < -NET_STALL_MAX_RISE_PX:
+    if Y[post.stop-1] - Y[post.start] < -NET_STALL_MAX_RISE_PX:
         return False                                   # rising: a dead ball bouncing up, not netted
     pxs = PX[post][~np.isnan(PX[post])]
     net = config.NET_POSITION_OFFSET
+    # A ball landing on the far court can fall and rise within this window,
+    # cancelling the endpoint motion. Require two observations of the rebound
+    # and leave the same 1 m margin around the net as on the near side.
+    low = post.start + int(np.argmax(Y[post]))
+    if (low > post.start and PX[low] > net + abs(NET_STALL_PROJ_MIN)
+            and np.count_nonzero(Y[low+1:post.stop] < Y[low] - NET_STALL_MAX_RISE_PX) >= 2):
+        return False
     return len(pxs) > 0 and net + NET_STALL_PROJ_MIN <= np.median(pxs) <= net + NET_STALL_PROJ_MAX
 
 
@@ -1095,6 +1125,49 @@ def drop_pre_serve_events(ball_df, player_df, hits, bounces):
     return kept_hits, kept_bounces, (len(hits) - len(kept_hits)) + (len(bounces) - len(kept_bounces))
 
 
+def _wide_rebound(samples, contact, end):
+    """Look for a measured wide landing after a rally that ended on a hit.
+
+    A missing frame before impact can leave the fixed impulse fit short of
+    observations. Use the two nearest detections on each side, with the
+    existing limits on gaps and velocity change. A later out bounce after
+    a first landing in play would not tell us who won.
+    """
+    path = samples.loc[contact + 1:min(end, contact + NET_STALL_MAX_AFTER_HIT)]
+    if len(path) < 5 or path.index[0] > contact + GAP_HIT_REAPPEAR_OFFSET:
+        return None
+    f = path.index.to_numpy()
+    x, y = path.pixel_x.to_numpy(), path.pixel_y.to_numpy()
+    for i in range(2, len(path) - 2):
+        region = slice(i - 2, i + 3)
+        if (np.diff(f[region]).max() > IMPULSE_MAX_FIT_GAP_FRAMES or
+                np.hypot(np.diff(x[region]), np.diff(y[region])).max() > OUTLIER_JUMP_THRESHOLD_PX):
+            return None
+        if not (y[i-2] < y[i-1] < y[i] > y[i+1] > y[i+2]):
+            continue
+        if f[i] - contact < IMPULSE_MIN_SEPARATION_FRAMES:
+            return None
+        # A horizontal reversal could be a return, a switched ball or a
+        # camera jump. Never look past it to declare a later landing out.
+        if (x[i] - x[i-2]) * (x[i+2] - x[i]) < 0:
+            return None
+        down = (y[i] - y[i-2]) / (f[i] - f[i-2])
+        up = (y[i] - y[i+2]) / (f[i+2] - f[i])
+        boxes = path.iloc[region]
+        size = np.minimum(boxes.x2 - boxes.x1, boxes.y2 - boxes.y1).median()
+        if not np.isfinite(size) or size <= 0 or down + up < IMPULSE_THRESHOLD * size:
+            return None
+        tx, ty = _court_xy(path.iloc[i])
+        lo, hi = config.rally_width_bounds()
+        if not (0 <= tx <= TABLE_LENGTH_UNITS and
+                (ty < lo - TABLE_EDGE_TOLERANCE_UNITS or ty > hi + TABLE_EDGE_TOLERANCE_UNITS)):
+            return None
+        return {"frame": int(f[i]), "event_type": "bounce", "table_x": tx, "table_y": ty,
+                "player_side": None, "in_bounds": False, "pos_source": "measured",
+                "pos_offset_frames": 0, "estimated": False}
+    return None
+
+
 def split_on_event_gap(hits, bounces, gap_threshold=EVENT_GAP_SPLIT_FRAMES):
     events = (
         [{"frame": h["frame"], "kind": "hit", "data": h} for h in hits]
@@ -1138,10 +1211,34 @@ def drop_silent_guessed_hits(hits, sound_frames):
     return kept, len(hits) - len(kept)
 
 
+def _reference_pixels(df, frame_height):
+    """Measure velocities, gaps and net stalls in the original 2160p units.
+
+    Transform has already projected foot and bounce positions into cm. Scale
+    only the temporary image coordinates passed to the motion rules. Keep the
+    CSV in native pixels for appearance, overlay and court calibration.
+    """
+    if not np.isfinite(frame_height) or frame_height <= 0:
+        raise ValueError("Expected a positive recording height")
+    if frame_height == 2160:
+        return df
+    scale = 2160 / frame_height
+    return df.assign(**{key: df[key] * scale for key in ("pixel_x", "pixel_y", "x1", "x2", "y1", "y2")
+                        if key in df})
+
+
 def run_analysis(csv_path, output_path="rally_events.csv",
-                  min_sub_rally_length=MIN_RALLY_LENGTH_FRAMES, sound_frames=None):
+                  min_sub_rally_length=MIN_RALLY_LENGTH_FRAMES, sound_frames=None, frame_height=None):
     ball_df, player_df = load_data(csv_path)
+    if USE_IMPULSE_EVENTS and frame_height is not None:
+        ball_df = _reference_pixels(ball_df, frame_height)
+        player_df = _reference_pixels(player_df, frame_height)
     ball_df = smooth_trajectory(ball_df, player_df)
+    visible = ball_df[["frame", "pixel_y"]].dropna(subset=["pixel_y"])
+    samples = None
+    if USE_IMPULSE_EVENTS and {"confidence", "x1", "x2", "y1", "y2"} <= set(ball_df):
+        measured = ball_df[ball_df.confidence.notna()]
+        samples = _real_ball_detections(measured).set_index("frame", drop=False)
 
     coarse_rallies = segment_rallies(ball_df)
     n_before_merge = len(coarse_rallies)
@@ -1227,7 +1324,7 @@ def run_analysis(csv_path, output_path="rally_events.csv",
             )
             if already_covered:
                 continue
-            gap_event = estimate_gap_bounce(ball_df, pre_f, post_f)
+            gap_event = estimate_gap_bounce(ball_df, pre_f, post_f, visible=visible)
             if gap_event["likely_bounce"]:
                 bounces.append(gap_event)
                 n_estimated_bounces += 1
@@ -1273,6 +1370,11 @@ def run_analysis(csv_path, output_path="rally_events.csv",
                 frames_seen.add(e["frame"])
                 deduped_events.append(e)
             sub_events = sorted(deduped_events, key=lambda e: e["frame"])
+            if (samples is not None and len(sub["hits"]) >= 2
+                    and sub_events[-1]["event_type"] == "hit"):
+                rebound = _wide_rebound(samples, sub_events[-1]["frame"], end)
+                if rebound is not None:
+                    sub_events.append(rebound)
 
             has_hit = any(e["event_type"] == "hit" for e in sub_events)
             if not has_hit:

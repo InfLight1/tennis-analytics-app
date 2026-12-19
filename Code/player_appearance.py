@@ -175,7 +175,9 @@ def rally_end_swaps(video_path, match_df, events_df, fps=None):
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         cap.release()
     crossings, seen_ok = net_crossings(match_df, events_df, fps)
-    colour = _colour_swaps(video_path, match_df, events_df)
+    # The largest box on a side can switch between doubles partners within
+    # the same game. Different shirts cannot establish a change of ends.
+    colour = None if config.MATCH_TYPE == "doubles" else _colour_swaps(video_path, match_df, events_df)
     swaps, how = combine(list(_rally_spans(events_df).index), crossings, seen_ok, colour)
     changes = sum(1 for a, b in zip(list(swaps.values())[:-1], list(swaps.values())[1:]) if a != b) if swaps else None
     print(f"[appearance] ends: {how}; crossings {crossings}; changes of ends {changes}")

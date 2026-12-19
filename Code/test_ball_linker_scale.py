@@ -5,6 +5,7 @@ import contextlib
 import io
 
 import ball_linker
+import pandas as pd
 
 
 def check(ok, msg):
@@ -36,3 +37,8 @@ if __name__ == "__main__":
     small = kept(rally(0.5), 1920)
     check(len(big) > 40, f"4K rally: ball kept on {len(big)} of 60 frames")
     check(big == small, "1080p rally keeps the same frames as 4K")
+    candidates = pd.DataFrame({"frame": [13, 0, 4, 14], "pixel_x": [45, 10, 30, 55],
+                               "pixel_y": [100]*4}, index=[21, 5, 9, 64])
+    ids = ball_linker._link(candidates, 4, 2, 30, 0.5, 100)
+    check(ids.tolist() == [1, 0, 0, 1], "gap limit inclusive, expired IDs stay unique, original order retained")
+    check(not len(ball_linker._link(candidates.iloc[:0], 4, 2, 30, 0.5, 100)), "empty moving set")
