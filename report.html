@@ -915,6 +915,9 @@ function fixLabel(top) {
   if (profile.match?.partial) return "Partial recording";
   if (top.length > 1 && top[0].tier === top[1].tier && top[0].points === top[1].points)
     return "Tied for first";
+  // One point apart: a single wrong call swaps them (same footage at 4K vs 1080p flipped 3-2, Dec 17).
+  if (top.length > 1 && top[0].tier === top[1].tier && top[0].points - top[1].points === 1)
+    return "Close call for first";
   return top[0]?.tier === "headline" ? "Your #1 fix" : "Pattern to review";
 }
 

@@ -57,6 +57,7 @@ def main():
     ap.add_argument("--coord-scale", type=float, default=1.0,
                     help="multiply output coordinates (e.g. 2.0 to map a 1080p transcode back to 4K pixel space)")
     ap.add_argument("--half", action="store_true", help="FP16 inference (GPU only)")
+    ap.add_argument("--model", default=str(config.BALL_MODEL_PATH), help="ball model weights (default: the live model)")
     ap.add_argument("--far-zoom-matrix", help="image->court matrix (.npy): also run the far-court zoom pass")
     ap.add_argument("--far-zoom-model", help="ball model for the zoom pass (default: the main ball model)")
     ap.add_argument("--width", type=int, help="shrink frames to this width first (1920 = 1080p filming); coordinates stay in the video's own pixels")
@@ -66,7 +67,7 @@ def main():
     a = ap.parse_args()
     k = a.coord_scale
 
-    model = YOLO(str(config.BALL_MODEL_PATH))
+    model = YOLO(a.model)
     player_model = tracker = None
     if a.players_out:
         import supervision as sv
