@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Code"))
 sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
-from video_splits import EXAM_LIGHT  # noqa: E402
+from video_splits import POINT_EXAM  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8"}
 PIPELINE_FPS, MARGIN = 30, 10     # modal_app.PIPELINE_FPS / PIPELINE_FPS_MARGIN
@@ -32,7 +32,7 @@ def main():
     ap.add_argument("--tag", default="v1")
     ap.add_argument("--motion", action="store_true")
     a = ap.parse_args()
-    if a.vid not in EXAM_LIGHT:
+    if a.vid not in POINT_EXAM:
         raise SystemExit(f"{a.vid} is not an exam match")
     src = Path(glob.glob(str(ROOT / "Training" / "*" / f"{a.vid}*.mp4"))[0])
     out = ROOT / "Training" / "exam_runs" / a.vid

@@ -4,7 +4,10 @@ import re
 
 DEVELOPMENT = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
 EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "night",
-              "KzFiUhCXeZU": "day", "pW4225TgwH8": "day"}   # KzFi indoor (lit hall), pW42 clay; point exam Dec 19
+              "KzFiUhCXeZU": "day", "pW4225TgwH8": "day",    # KzFi indoor (lit hall), pW42 clay
+              "kuFXRUjkfTE": "day", "YCRwTk-vIWs": "evening"}  # unedited college stream; dusk into lights, 4K
+# Point exam: one fixed camera per match. b0zY stays reserved but is a vlog (camera moves, talking head).
+POINT_EXAM = ("kuFXRUjkfTE", "FCoNsT2hgeY", "YCRwTk-vIWs", "KzFiUhCXeZU", "pW4225TgwH8", "mzwn-XM7fS8")
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT)
 
 
