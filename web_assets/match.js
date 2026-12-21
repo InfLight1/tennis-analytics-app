@@ -13,8 +13,9 @@ menu.onclick=()=>toggle(!$('header').classList.contains('open'));
 document.addEventListener('click',e=>{if(e.target!==menu)toggle(false)});
 document.addEventListener('keydown',e=>{if(e.key==='Escape')toggle(false)});
 const story=$('.story'),chapters=all('.chapters button'),articles=all('article');
-const points=[[109,267],[157,271],[205,272],[228,267],[106,443],[223,388],[243,459],[97,373],[125,15],[202,15],[278,105]];
-const maps=all(".dots").map((group,index)=>points.map(([x,y],i)=>{const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('cx',x);c.setAttribute('cy',y);c.setAttribute('r',7);c.setAttribute('fill',i<4?'#ff9877':'#f8f6da');group.append(c);return c}));
+const netErrors=6;
+const points=[[100,267],[128,272],[156,266],[185,273],[214,267],[242,272],[106,443],[223,388],[125,15],[278,105]];
+const maps=all(".dots").map((group,index)=>points.map(([x,y],i)=>{const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('cx',x);c.setAttribute('cy',y);c.setAttribute('r',7);c.setAttribute('fill',i<netErrors?'#ff9877':'#f8f6da');group.append(c);return c}));
 const dots=maps[1];
 
 const clamp=x=>Math.max(0,Math.min(1,x));
@@ -23,7 +24,7 @@ const art=$('.art'),intro=$('.intro'),frame=$('.frame'),court=$('.pin svg'),numb
 const lines=all('.pin figure:not(.practice) svg>path');
 lines.forEach(path=>{path.setAttribute('pathLength','1');path.style.strokeDasharray='1'});
 const reveals=all('.bars hr');
-const pulses=dots.slice(0,4).map(dot=>{
+const pulses=dots.slice(0,netErrors).map(dot=>{
  const ring=dot.cloneNode();ring.setAttribute('fill','none');ring.setAttribute('stroke','#ffae90');ring.setAttribute('stroke-width',2);dot.before(ring);return ring;
 });
 const tracks=new Map();
@@ -168,9 +169,9 @@ function update(now=performance.now()){
 
  maps.forEach((group,n)=>group.forEach((dot,i)=>{
   const pop=ease(clamp((drawn-.28-i*.038)*4));
-  dot.style.opacity=n===1&&i>3?.14:pop;
-  dot.setAttribute('r',pop*(n===1&&i<4?10:6.5));
-  if(n===1&&i<4){
+  dot.style.opacity=n===1&&i>=netErrors?.14:pop;
+  dot.setAttribute('r',pop*(n===1&&i<netErrors?10:6.5));
+  if(n===1&&i<netErrors){
    const pulse=clamp((t-i*.095)*1.5);
    pulses[i].style.opacity=stage===1?1-pulse:0;
    pulses[i].setAttribute('r',10+23*pulse);
