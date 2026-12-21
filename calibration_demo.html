@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>New analysis · Advantage AI</title>
+<title>New match · Advantage AI</title>
 <meta name="description" content="Upload a tennis match video and see what's costing each player points, and what to practise.">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0F1A14">
@@ -467,6 +467,7 @@ body.photo-hero .topbar { margin-bottom: -64px; }
   .rc-chev { display: none; }
   .rc-open .pill { margin-left: calc(36px + var(--space-3)); }
 }
+html[data-app] .match-guide,html[data-app] .match-heading{display:none}
 </style>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="site.css">
@@ -476,32 +477,18 @@ body.photo-hero .topbar { margin-bottom: -64px; }
 <body class="photo-hero">
 <header id="topbar" data-page="home"></header>
 
-<div class="hero hero-full">
-  <div class="hero-copy">
-  <h1>New <span class="kw">analysis</span></h1>
-  <p class="sub">Upload a match video or record one. Each player gets their top fixes, with drills to practise.</p>
-  <div class="actions">
-    <a class="btn btn-primary" href="#new">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M6 10l6-6 6 6M5 20h14"/></svg>
-      <span id="heroNewLabel">New analysis</span>
-    </a>
-    <a class="btn" href="/example">See an example report</a>
-  </div>
-  <p class="newhere">New here? Start with <a href="#filmGuide" data-open-guide>how to film your match</a>.</p>
-  </div>
-  <div class="hero-photo" aria-hidden="true">
-    <img src="day-court.webp"
-      sizes="100vw" width="1600" height="1067" fetchpriority="high" alt="">
-  </div>
-</div>
-
 <main class="wrap">
-  <!-- New analysis: the green bar follows the step the upload script is on (badge classes active/done). -->
-  <section class="block panel-sec" id="new" aria-labelledby="newH">
-    <h2 id="newH">New analysis</h2>
+  <section id="new" aria-labelledby="newH">
+    <div class="match-heading">
+      <div><h1 id="newH">New match</h1>
+        <p>Upload a video or record from the court.</p>
+      </div>
+      <a href="#reports">My reports ↓</a>
+    </div>
+    <div class="match-workspace">
     <ol class="steps">
       <li class="step is-active" data-step="1" aria-current="step">
-        <h3 class="step-title"><span class="step-n active" id="badge1">1</span>Add your match</h3>
+        <h3 class="step-title"><span class="step-n active" id="badge1">1</span><span id="heroNewLabel">Add your video</span></h3>
         <div class="step-body" id="uploadPanel">
           <div class="mode-switch hidden" id="modeSwitch" role="group" aria-label="How to add your match">
             <button type="button" id="modeUpload" aria-pressed="true">Upload video</button>
@@ -514,7 +501,7 @@ body.photo-hero .topbar { margin-bottom: -64px; }
           </div>
           <div class="picker">
             <label class="btn file-pick" style="margin:0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10l6-3v10l-6-3z"/></svg> Choose video<input type="file" id="videoFile" accept="video/*"></label>
-            <span id="fileName" aria-live="polite">No video chosen</span>
+            <span id="fileName" aria-live="polite">Up to 60 minutes</span>
           </div>
           <p id="uploadEstimate" class="estimate" aria-live="polite"></p>
           <div class="upload-row">
@@ -527,7 +514,7 @@ body.photo-hero .topbar { margin-bottom: -64px; }
           <div id="uploadDetail"></div>
           <div id="uploadStatus" role="status"></div>
           <p id="awakeNote" class="awake-note hidden"></p>
-          <p class="tip">Film from high up behind the baseline with the whole court in view (see <a href="#filmGuide" data-open-guide>how to film your match</a>). Up to 60 minutes.</p>
+
           </div>
           <!-- Record match: film in the page, upload while playing (record_match.js) -->
           <div id="recordMode" class="hidden">
@@ -611,6 +598,16 @@ body.photo-hero .topbar { margin-bottom: -64px; }
         </div>
       </li>
     </ol>
+    <aside class="match-guide" aria-labelledby="guide-title">
+      <img src="baseline.webp" width="1536" height="1024" alt="Camera position behind the near baseline">
+      <div>
+        <h2 id="guide-title">Frame the court</h2>
+        <p>Mount your phone high on the back fence, centered behind the baseline. Keep both players and all four corners in view.</p>
+        <a href="#filmGuide" data-open-guide>How to film your match ↓</a>
+        <a href="/example">View an example report ↗</a>
+      </div>
+    </aside>
+    </div>
   </section>
 
   <section class="block band band-green" id="filmGuide" aria-labelledby="filmH">
@@ -877,7 +874,7 @@ function showPending() {
   const p = store.get(PENDING_KEY);
   if (!p || !p.jobId || (upload && upload.jobId === p.jobId)) {
     $("pendingUpload").classList.add("hidden");
-    $("heroNewLabel").textContent = "New analysis";
+    $("heroNewLabel").textContent = "Add your video";
     return;
   }
   const pct = Math.min(99, Math.round(100 * (p.sent || 0) / p.size));
@@ -1115,7 +1112,8 @@ async function runUpload() {
         "switching apps). Choose the same video again and it carries on from where it stopped.";
       upload = null;
       $("videoFile").value = "";
-      $("fileName").textContent = "No video chosen";
+      $("fileName").textContent = "Up to 60 minutes";
+      $("fileName").classList.remove("has-file");
       showPending();
     } else if (signInPending()) {
       upload.waitingForSignIn = true;
@@ -1159,7 +1157,8 @@ function videoMinutes(file) {
 $("videoFile").addEventListener("change", () => {
   const file = $("videoFile").files[0];
   const p = pendingFor(file);
-  $("fileName").textContent = file ? `${file.name} (${formatBytes(file.size)})` : "No video chosen";
+  $("fileName").classList.toggle("has-file", !!file);
+  $("fileName").textContent = file ? `${file.name} (${formatBytes(file.size)})` : "Up to 60 minutes";
   $("uploadBtn").textContent = p ? "Continue upload" : "Upload";
   $("uploadEstimate").textContent = !file ? ""
     : p ? `Already ${Math.min(99, Math.round(100 * (p.sent || 0) / p.size))}% sent. The rest takes ${estimateText(file.size - (p.sent || 0))}.`
@@ -2035,8 +2034,8 @@ renderReports();
   const watch = new MutationObserver(sync);
   document.querySelectorAll(".step-n").forEach((b) => watch.observe(b, { attributes: true, attributeFilter: ["class"] }));
   sync();
-  // Returning players see their reports first; new visitors (or anyone with an unfinished upload) start with the upload.
-  if (Site.reports().length && !store.get(PENDING_KEY)) {
+  // On the website New match always starts with video selection.
+  if (window.AdvantageApp && Site.reports().length && !store.get(PENDING_KEY)) {
     const reports = document.getElementById("reports"), upload = document.getElementById("new");
     upload.parentNode.insertBefore(reports, upload);
   }

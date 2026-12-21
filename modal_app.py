@@ -2208,7 +2208,7 @@ def web_app():
 
     _assets = {"landing.css": "text/css", "theme.css": "text/css",
                "flight.js": "text/javascript", "match.js": "text/javascript", "charts.js": "text/javascript",
-               "racket.webp": "image/webp", "day-court.webp": "image/webp", "line-contact.webp": "image/webp",
+               "baseline.webp": "image/webp", "racket.webp": "image/webp", "day-court.webp": "image/webp", "line-contact.webp": "image/webp",
                "newsreader.ttf": "font/ttf", "newsreader-italic.ttf": "font/ttf",
                "newsreader-OFL.txt": "text/plain",
                "passcode.js": "text/javascript", "site.js": "text/javascript", "site.css": "text/css", "tokens.css": "text/css", "court.css": "text/css",
