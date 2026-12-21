@@ -188,6 +188,8 @@ body.coach main.wrap { max-width: 1200px; }
 <link rel="stylesheet" href="site.css">
 <script src="site.js"></script>
 <script src="passcode.js"></script>
+<link rel="stylesheet" href="theme.css" id="web-theme">
+<script>if(window.AdvantageApp) document.getElementById("web-theme").disabled=true;</script>
 </head>
 <body>
 <header id="topbar" data-page="account"></header>
@@ -195,7 +197,7 @@ body.coach main.wrap { max-width: 1200px; }
 <main class="wrap" id="main">
   <!-- Signed out: sign in, join a team, or (coaches) create one -->
   <section id="signedOut" class="hidden" aria-labelledby="authH">
-    <h1 id="authH">Your account</h1>
+    <h1 id="authH">Your <em>account.</em></h1>
     <p class="lead">Sign in to keep your reports in one place and see your progress across matches.</p>
     <div class="tabs" role="tablist" aria-label="Account">
       <button type="button" role="tab" id="tab-signin" aria-controls="f-signin" aria-selected="true">Sign in</button>
