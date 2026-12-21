@@ -2206,7 +2206,12 @@ def web_app():
         return FileResponse("/root/web/camera_test.html", media_type="text/html",
                             headers={"Cache-Control": "no-store"})
 
-    _assets = {"passcode.js": "text/javascript", "site.js": "text/javascript", "site.css": "text/css", "tokens.css": "text/css", "court.css": "text/css",
+    _assets = {"landing.css": "text/css", "theme.css": "text/css",
+               "flight.js": "text/javascript", "match.js": "text/javascript", "charts.js": "text/javascript",
+               "racket.webp": "image/webp", "day-court.webp": "image/webp", "line-contact.webp": "image/webp",
+               "newsreader.ttf": "font/ttf", "newsreader-italic.ttf": "font/ttf",
+               "newsreader-OFL.txt": "text/plain",
+               "passcode.js": "text/javascript", "site.js": "text/javascript", "site.css": "text/css", "tokens.css": "text/css", "court.css": "text/css",
                "recorder.js": "text/javascript", "record_match.js": "text/javascript",
                "manifest.webmanifest": "application/manifest+json",
                "icon.svg": "image/svg+xml", "icon-192.png": "image/png", "icon-512.png": "image/png",
