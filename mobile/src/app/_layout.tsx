@@ -1,5 +1,5 @@
 import { BarlowCondensed_700Bold, useFonts as useBoardFont } from '@expo-google-fonts/barlow-condensed';
-import { Newsreader_500Medium, useFonts as useTitleFont } from '@expo-google-fonts/newsreader';
+import { Newsreader_400Regular, useFonts as useTitleFont } from '@expo-google-fonts/newsreader';
 import { Stack } from 'expo-router';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as SplashScreen from 'expo-splash-screen';
@@ -18,7 +18,7 @@ ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch
 function Screens() {
   const { ready, session } = useAuth();
   const { colors, scheme } = useTheme();
-  const [titleFont] = useTitleFont({ Newsreader_500Medium });
+  const [titleFont] = useTitleFont({ Newsreader_400Regular });
   const [boardFont] = useBoardFont({ BarlowCondensed_700Bold });
   const loaded = ready && titleFont && boardFont;
   const [intro, setIntro] = useState(true);
@@ -37,7 +37,7 @@ function Screens() {
       {loaded && <Stack screenOptions={{
         headerShown: false,
         contentStyle: { backgroundColor: colors.page },
-        headerStyle: { backgroundColor: colors.tile },
+        headerStyle: { backgroundColor: colors.page },
         headerTintColor: colors.ink,
         headerShadowVisible: false,
         headerBackButtonDisplayMode: 'minimal',

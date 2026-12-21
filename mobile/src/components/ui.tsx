@@ -5,9 +5,9 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View, type T
 import { EyeIcon, EyeOffIcon } from '@/components/icons';
 import { fonts, radius, useTheme } from '@/lib/theme';
 
-export function Title({ children, size = 30, color }: { children: ReactNode; size?: number; color?: string }) {
+export function Title({ children, size = 38, color }: { children: ReactNode; size?: number; color?: string }) {
   const { colors } = useTheme();
-  return <Text accessibilityRole="header" style={{ fontFamily: fonts.title, fontSize: size, lineHeight: size * 1.12, letterSpacing: -0.3, color: color ?? colors.ink }}>{children}</Text>;
+  return <Text accessibilityRole="header" style={{ fontFamily: fonts.title, fontSize: size, lineHeight: size * 1.12, letterSpacing: -size * 0.042, color: color ?? colors.ink }}>{children}</Text>;
 }
 
 export function Body({ children, muted, small, color, center }: { children: ReactNode; muted?: boolean; small?: boolean; color?: string; center?: boolean }) {
@@ -23,7 +23,7 @@ export function Label({ children, color }: { children: ReactNode; color?: string
 export function Tile({ children, night, style }: { children: ReactNode; night?: boolean; style?: ViewStyle }) {
   const { colors } = useTheme();
   return (
-    <View style={[{ backgroundColor: night ? colors.night : colors.tile, borderColor: night ? colors.night : colors.line, borderWidth: 1, borderRadius: radius.tile, padding: 18, gap: 10 }, style]}>
+    <View style={[{ backgroundColor: night ? colors.night : colors.tile, borderColor: night ? colors.night : colors.line, borderWidth: 1, borderRadius: radius.tile, padding: 18, gap: 14 }, style]}>
       {children}
     </View>
   );
@@ -68,7 +68,7 @@ export function Field({ label, hint, problem, secureTextEntry, ...input }: TextI
           placeholderTextColor={colors.ink3}
           {...input}
           secureTextEntry={hidden}
-          style={{ minHeight: 48, borderRadius: radius.box, borderWidth: problem ? 2 : 1, borderColor: problem ? colors.lost : colors.line2, backgroundColor: colors.tile2, color: colors.ink, paddingHorizontal: 12, paddingRight: secureTextEntry ? 52 : 12, fontSize: 16 }}
+          style={{ minHeight: 48, borderRadius: radius.box, borderWidth: problem ? 2 : 1, borderColor: problem ? colors.lost : colors.line2, backgroundColor: colors.tile, color: colors.ink, paddingHorizontal: 12, paddingRight: secureTextEntry ? 52 : 12, fontSize: 16 }}
         />
         {!!secureTextEntry && (
           <Pressable accessibilityRole="button" accessibilityLabel={shown ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`} hitSlop={6}
@@ -111,5 +111,5 @@ export function Row({ title, onPress, danger }: { title: string; onPress: () => 
 
 const styles = StyleSheet.create({
   button: { minHeight: 50, borderRadius: radius.pill, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 22 },
-  big: { minHeight: 58 },
+  big: { minHeight: 52 },
 });

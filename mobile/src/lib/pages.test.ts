@@ -59,3 +59,23 @@ describe('readMessage', () => {
     expect(readMessage('{"a":1}')).toBeNull();
   });
 });
+
+describe('embedded page styling', () => {
+  it.each([['?view=matches', false], ['?mark=1', true]])('respects the calibration canvas for %s', (search, disabled) => {
+    const sheet = { disabled: true };
+    const append = jest.fn();
+    const onReady = jest.fn();
+    const doc = {
+      addEventListener: onReady,
+      getElementById: () => sheet,
+      createElement: () => ({}),
+      head: { append },
+      querySelector: () => null,
+    };
+    const script = appScript({ session: null, passcode: null, theme: 'light' });
+    new Function('document', 'window', 'location', script)(doc, {}, { search });
+    onReady.mock.calls[0][1]();
+    expect(sheet.disabled).toBe(disabled);
+    expect(append).toHaveBeenCalledTimes(disabled ? 0 : 1);
+  });
+});

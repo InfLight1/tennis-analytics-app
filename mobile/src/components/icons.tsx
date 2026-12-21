@@ -11,7 +11,7 @@ export const EyeIcon = ({ color, size = 24 }: P) => <Svg width={size} height={si
 export const EyeOffIcon = ({ color, size = 24 }: P) => <Svg width={size} height={size} viewBox="0 0 24 24"><Path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" stroke={color} {...line} /><Circle cx={12} cy={12} r={3} stroke={color} {...line} /><Path d="M4 4l16 16" stroke={color} {...line} /></Svg>;
 export const BallIcon = ({ size = 26 }: { size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 32 32">
-    <Circle cx={16} cy={16} r={14} fill="#C6DA2C" />
-    <Path d="M5 8c6 4 6 12 0 16M27 8c-6 4-6 12 0 16" fill="none" stroke="#0F1A14" strokeWidth={1.8} strokeLinecap="round" />
+    <Circle cx={16} cy={16} r={14} fill="#007348" />
+    <Path d="M5 8c6 4 6 12 0 16M27 8c-6 4-6 12 0 16" fill="none" stroke="#FFFDF8" strokeWidth={1.8} strokeLinecap="round" />
   </Svg>
 );

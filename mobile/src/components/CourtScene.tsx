@@ -1,4 +1,4 @@
-// The drawn night court from the back fence. Still on the sign-in band; lines draw themselves in the intro.
+// The drawn night court from the back fence. The lines draw themselves in the intro.
 import { useMemo } from 'react';
 import Animated, { useAnimatedProps, type SharedValue } from 'react-native-reanimated';
 import Svg, { Defs, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
@@ -36,7 +36,7 @@ export function CourtScene({ width, height, top = 0.3, bottom = 0.78, draw, chil
       <Path d={shapes.inside} fill={court.inn} />
       <Rect width={width} height={height} fill="url(#light)" />
       {shapes.lines.map((l, i) => <CourtLine key={i} d={l.d} len={l.len} i={i} draw={draw} width={Math.max(1.5, width / 220)} />)}
-      <Path d={shapes.net} fill="#0A1410" fillOpacity={0.45} />
+      <Path d={shapes.net} fill={court.deep} fillOpacity={0.45} />
       <Path d={shapes.netTop} stroke="#FFFFFF" strokeWidth={Math.max(2, width / 180)} fill="none" strokeLinecap="round" />
       {children}
     </Svg>

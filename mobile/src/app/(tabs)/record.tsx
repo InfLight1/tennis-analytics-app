@@ -3,7 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { getThumbnailAsync } from 'expo-video-thumbnails';
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, ScrollView, Switch, View } from 'react-native';
+import { Alert, Image, ScrollView, Switch, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { startSend } from '../../../modules/advantage-send';
 import { SendingList } from '@/components/SendingList';
@@ -87,7 +87,7 @@ export default function Record() {
 
   return (
     <ScrollView style={{ backgroundColor: colors.page }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingTop: insets.top + 16, gap: 14 }}>
-      <Title>Record a match</Title>
+      <Title>New match</Title>
       <SendingList />
 
       {unsent && (
@@ -107,10 +107,9 @@ export default function Record() {
       </Tile>
 
       <Tile night>
-        <Label color={colors.onNight2}>New match</Label>
+        <Title size={25} color={colors.onNight}>Add your video</Title>
         <Button title="Record match" kind="ball" onPress={record} />
         <Button title="Upload a video" kind="nightLine" onPress={upload} busy={picking} />
-        <Body small color={colors.onNight2}>Phone on the back fence, up high, centred on the court.</Body>
       </Tile>
 
       <Tile>
@@ -122,7 +121,16 @@ export default function Record() {
           <Switch accessibilityLabel="Keep a copy in Photos" value={keep} onValueChange={(v) => { setKeep(v); store.set('keepInPhotos', v ? '1' : null); }} trackColor={{ true: colors.ball }} />
         </View>
       </Tile>
-      <Row title="How to film" onPress={() => router.push({ pathname: '/page', params: { path: '/new#filmGuide' } })} />
+      <Tile style={{ padding: 0, overflow: 'hidden', gap: 0 }}>
+        <View style={{ width: '100%', aspectRatio: 1.5 }}>
+          <Image source={require('../../../assets/baseline.jpg')} accessibilityLabel="View from behind the baseline" style={{ width: '100%', height: '100%' }} />
+        </View>
+        <View style={{ padding: 18, gap: 6 }}>
+          <Title size={26}>Frame the court</Title>
+          <Body muted>Mount your phone high on the back fence, centered behind the baseline. Keep both players and all four corners in view.</Body>
+          <Row title="How to film your match →" onPress={() => router.push({ pathname: '/page', params: { path: '/new#filmGuide' } })} />
+        </View>
+      </Tile>
     </ScrollView>
   );
 }

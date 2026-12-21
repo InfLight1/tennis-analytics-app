@@ -5,31 +5,31 @@ import { store } from './store';
 
 export const palettes = {
   light: {
-    page: '#EDF0F2', tile: '#FFFFFF', tile2: '#F4F6F7', line: '#DCE1E4', line2: '#C3CBCF',
-    ink: '#0F1A14', ink2: '#47534D', ink3: '#5F6A64',
-    ball: '#C6DA2C', ballInk: '#0F1A14', ballSoft: '#EFF5C8',
+    page: '#F9F5EB', tile: '#FFFDF8', tile2: '#EFF0E6', line: '#DDE1D2', line2: '#BBCEC1',
+    ink: '#032D20', ink2: '#40584D', ink3: '#55685E',
+    ball: '#D9ED83', ballInk: '#032D20', ballSoft: '#EBF4DB',
     lost: '#C2412F', lostSoft: '#FBE5E1',
-    night: '#0F1A14', night2: '#1D2A22', onNight: '#F2F5F1', onNight2: '#B9C4BD',
+    night: '#003B29', night2: '#00583C', onNight: '#FFFDF8', onNight2: '#CDE1D4',
   },
   dark: {
-    page: '#0E1113', tile: '#1A1E21', tile2: '#23282C', line: '#2E3438', line2: '#41494E',
-    ink: '#EEF2EF', ink2: '#B3BDB8', ink3: '#8F9A95',
-    ball: '#C6DA2C', ballInk: '#0F1A14', ballSoft: '#2A3214',
+    page: '#071B15', tile: '#102C23', tile2: '#18392E', line: '#27483D', line2: '#507467',
+    ink: '#F9F5EB', ink2: '#C5D7CE', ink3: '#A5BEB0',
+    ball: '#D9ED83', ballInk: '#032D20', ballSoft: '#254834',
     lost: '#F2836F', lostSoft: '#3A221E',
-    night: '#000000', night2: '#1D2A22', onNight: '#F2F5F1', onNight2: '#B9C4BD',
+    night: '#003326', night2: '#00583C', onNight: '#FFFDF8', onNight2: '#CDE1D4',
   },
 };
 export type Colors = typeof palettes.light;
 
 // The drawn night court (tokens.css --court-*), the same in light and dark: it is the brand scene.
-export const court = { deep: '#0A1410', out: '#154734', inn: '#1E7A52', line: '#EEF2EF' };
+export const court = { deep: '#0A1410', out: '#003B29', inn: '#007348', line: '#F9F5EB' };
 
 // Fonts, option C (Rudra, Nov 4): Newsreader big titles, Apple's font for the rest, scoreboard numbers.
 export const fonts = {
-  title: 'Newsreader_500Medium',
+  title: 'Newsreader_400Regular',
   board: 'BarlowCondensed_700Bold',
 };
-export const radius = { tile: 20, box: 12, pill: 999 };
+export const radius = { tile: 18, box: 12, pill: 999 };
 
 export type Appearance_ = 'auto' | 'light' | 'dark';
 export type Scheme = 'light' | 'dark';

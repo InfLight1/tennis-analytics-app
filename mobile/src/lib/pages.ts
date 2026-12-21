@@ -1,5 +1,6 @@
 // How website pages behave inside the app. The pages are the site's own phone pages; these rules
 // tell them they're in the app, and send their links to the right native place.
+import { appPageStyle } from './appPageStyle';
 import { API_BASE } from './config';
 import type { Scheme } from './theme';
 
@@ -14,6 +15,7 @@ export function appScript({ session, passcode, role, theme, page }: PageState): 
   const first = `var d=document.documentElement;d.dataset.app="1";d.dataset.theme=${JSON.stringify(theme)};d.style.colorScheme=${JSON.stringify(theme)};${page ? `d.style.backgroundColor=${JSON.stringify(page)};` : ''}`;
   return `window.AdvantageApp={theme:${JSON.stringify(theme)}};
 try{${first}}catch(e){}
+${appPageStyle}
 document.addEventListener('DOMContentLoaded',function(){requestAnimationFrame(function(){window.ReactNativeWebView&&window.ReactNativeWebView.postMessage('{"type":"painted"}');});});
 try{${set('advantage_session', session)}${set('tennis_passcode', passcode)}${set('advantage_role', role)}}catch(e){}
 true;`;

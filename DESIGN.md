@@ -1,3 +1,7 @@
+## Advantage AI iPhone · Dec 20, 2026
+
+Native light surfaces match the website with ivory #F9F5EB, warm cards #FFFDF8, pine #032D20, emerald #007348 and ball #D9ED83. Use upright Newsreader Regular, 18pt cards and system text for controls. Dark mode retains the hierarchy on deep green. Use the same racket and baseline photos as the website. The camera keeps its high-contrast viewfinder.
+
 # Advantage AI design: "Court" (frozen 2026-11-02, landing added 2026-11-04)
 
 **Name and tagline:** Advantage AI, "Turn Match Data Into Match Wins". Slogan: "Built by a player, for players" (footer on every page).

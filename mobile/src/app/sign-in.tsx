@@ -1,16 +1,15 @@
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Pressable, ScrollView, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { CourtScene } from '@/components/CourtScene';
 import { BallIcon } from '@/components/icons';
 import { Body, Button, Field, Label, Row, Segments, Title } from '@/components/ui';
 import { useVersionLine } from '@/lib/appUpdates';
 import { useAuth, type SignUp } from '@/lib/auth';
 import { codeProblem, passwordProblem, usernameProblem } from '@/lib/signupRules';
 import { store } from '@/lib/store';
-import { radius, useTheme } from '@/lib/theme';
+import { fonts, radius, useTheme } from '@/lib/theme';
 
 type Mode = 'login' | 'signup';
 type Who = 'join' | 'solo' | 'coach';
@@ -27,10 +26,10 @@ const WHO: { value: Who; title: string; line: string }[] = [
 ];
 const ACTION: Record<Kind, string> = { signin: 'Log in', join: 'Sign up and join team', solo: 'Sign up', coach: 'Sign up and create team' };
 const CLOSED_TEST = "Advantage AI is in a closed test, so you'll need the passcode you were given.";
-const BAND = 250;
+
 
 export default function SignIn() {
-  const { colors } = useTheme();
+  const { colors, scheme } = useTheme();
   const { enter } = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -61,28 +60,29 @@ export default function SignIn() {
     }
   };
 
-  const band = BAND + insets.top;
+  const bannerWidth = Math.min(width - 32, 500);
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: colors.page }}>
-      <StatusBar style="light" />
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 24 }}>
-        <View style={{ height: band }}>
-          <CourtScene width={width} height={band} top={0.5} bottom={1.5} />
-          <View style={{ position: 'absolute', left: 20, right: 20, top: insets.top + 22, gap: 6 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <BallIcon size={34} />
-              <Title size={28} color={colors.onNight}>Advantage AI</Title>
+      <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ alignItems: 'center', paddingTop: insets.top + 12, paddingBottom: insets.bottom + 24 }}>
+        <View style={{ width: bannerWidth, gap: 16 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+            <BallIcon size={29} />
+            <Title size={28}>Advantage AI</Title>
+          </View>
+          <View style={{ borderRadius: radius.tile, overflow: 'hidden', backgroundColor: colors.night }}>
+            <Image source={require('../../assets/racket.jpg')} resizeMode="cover" style={{ width: bannerWidth, height: bannerWidth / 1.8 }} />
+            <View style={{ position: 'absolute', top: 0, bottom: 0, left: 18, justifyContent: 'center', width: '42%' }}>
+              <Text maxFontSizeMultiplier={1.1} style={{ color: colors.onNight, fontFamily: fonts.title, fontSize: bannerWidth * 0.084, lineHeight: bannerWidth * 0.088, letterSpacing: -1.2 }}>Turn match{'\n'}data into{'\n'}match wins.</Text>
             </View>
-            <Body color={colors.onNight2}>Film your match. Get your top fixes.</Body>
           </View>
         </View>
-
-        <View style={{ marginTop: -28, marginHorizontal: 12, padding: 18, gap: 14, backgroundColor: colors.tile, borderColor: colors.line, borderWidth: 1, borderRadius: radius.tile }}>
+        <View style={{ width: bannerWidth, marginTop: 16, padding: 18, gap: 14, backgroundColor: colors.tile, borderColor: colors.line, borderWidth: 1, borderRadius: radius.tile }}>
           <Segments label="Log in or sign up" options={MODES} value={mode} onChange={switchTo} />
 
           <View style={{ gap: 4, marginTop: 4 }}>
-            <Title size={26}>{mode === 'login' ? 'Welcome back' : 'Create your account'}</Title>
+            <Title size={30}>{mode === 'login' ? 'Welcome back' : 'Create your account'}</Title>
             <Body muted>{mode === 'login' ? 'Log in to your account.' : 'New to Advantage AI? Pick who you are.'}</Body>
           </View>
 
@@ -106,7 +106,7 @@ export default function SignIn() {
           )}
 
           {!!error && <View accessibilityLiveRegion="polite"><Body color={colors.lost}>{error}</Body></View>}
-          <Button title={ACTION[kind]} onPress={submit} busy={busy} kind="ball" />
+          <Button title={ACTION[kind]} onPress={submit} busy={busy} />
           {mode === 'login' && <Body muted small>Forgot your password? Your coach can set a new one for you.</Body>}
           <Pressable accessibilityRole="button" onPress={() => switchTo(mode === 'login' ? 'signup' : 'login')} style={({ pressed }) => ({ minHeight: 44, justifyContent: 'center', opacity: pressed ? 0.6 : 1 })}>
             <Text style={{ fontSize: 16, color: colors.ink2, textAlign: 'center' }}>

@@ -57,7 +57,8 @@ export default function Account() {
 
   return (
     <ScrollView style={{ backgroundColor: colors.page }} contentContainerStyle={{ padding: 16, paddingTop: insets.top + 16, gap: 14 }}>
-      <View style={{ gap: 2 }}>
+      <View style={{ gap: 5, paddingVertical: 6 }}>
+        {!!user?.name && <Text style={{ fontWeight: '600', fontSize: 11, color: colors.ink2, letterSpacing: 1.6 }}>ACCOUNT</Text>}
         <Title>{user?.name ?? 'Account'}</Title>
         <Body muted>
           {coach ? `Coach of ${team?.name ?? 'your team'}` : solo ? 'Solo player' : `Player on ${team?.name ?? 'your team'}`}
@@ -75,7 +76,7 @@ export default function Account() {
 
       {solo && (
         <Tile>
-          <Title size={22}>Join a team</Title>
+          <Title size={26}>Join a team</Title>
           <Body muted>Got a team code from your coach? Your matches come with you.</Body>
           <Field label="Team code" value={code} onChangeText={setCode} autoCapitalize="characters" maxLength={6} autoCorrect={false} />
           {!!note && <Body color={colors.lost}>{note}</Body>}
@@ -84,7 +85,7 @@ export default function Account() {
       )}
 
       <Tile>
-        <Title size={22}>Appearance</Title>
+        <Title size={26}>Appearance</Title>
         <Segments label="Appearance" options={LOOKS} value={choice} onChange={setChoice} />
         <Body muted small>Automatic follows your phone&apos;s light or dark setting.</Body>
       </Tile>
