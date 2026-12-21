@@ -1,0 +1,130 @@
+"""Score one app run against the point winners read off the scoreboard (scoreboard_truth.py). No hand labels.
+
+Rows become near/far from the row that starts on the near side (looked up once per video, in NEAR_AT_START)
+and the changeover rule: ends switch after every game that leaves an odd number of games in the set, and
+every 6 points of a tiebreak. Point k is the stretch between two score changes; the app's call for it is the
+last rally there that the app awarded to someone. A rally counts by its middle frame. Videos that cut out
+dead time still work: the board only moves when a point ends.
+
+Prints: points, found (the app saw a rally), called (awarded someone), winner right, server right, extra
+(awarded rallies beyond one per point, e.g. a missed first-serve fault counted as a point).
+
+Usage: python Training/score_vs_scoreboard.py <vid> <run dir> [-v]
+"""
+import argparse, ast, sys
+from pathlib import Path
+
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "Code"))
+import rally_outcomes  # noqa: E402
+
+APP_FPS = 30                            # the app's runs are rewritten at 30 fps
+NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
+                 "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 0, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0}      # scoreboard row on the near side at the first point (checked by eye)
+
+
+def _flips(a, b):
+    """End switches between two scores: one after every game that leaves an odd total in its set. Counts every
+    game that went by, so a video that skips games (1-3 straight to a 1-6 set) still lands on the right ends."""
+    flips = 0
+    for k in range(len(b[0])):
+        start = int(a[0][k]) + int(a[2][k]) if k < len(a[0]) else 0
+        end = int(b[0][k]) + int(b[2][k])
+        flips += sum(t % 2 for t in range(start + 1, end + 1))
+    return flips
+
+
+def sides(truth, near0):
+    """near row for each point, from the changeover rule."""
+    near, out, tb = near0, [], 0
+    for r in truth.itertuples():
+        out.append(near)
+        a, b = ast.literal_eval(r.score_before), ast.literal_eval(r.score_after)
+        if a[0] != b[0] or a[2] != b[2]:                                             # a game ended
+            near ^= _flips(a, b) % 2
+            tb = 0
+        elif a[0][-1] == a[2][-1] == "6" or {a[1], a[3]} - {"0", "15", "30", "40", "A"}:   # tiebreak point
+            tb += 1
+            if tb % 6 == 0:
+                near = 1 - near
+    return out
+
+
+def _why(ev, rally):
+    """Short reason the app left a point undecided: its reason plus how the rally's events end."""
+    g = ev[ev.rally_id == rally.rally_id].sort_values("frame")
+    tail = "-".join(e[0] for e in g.event_type.tolist()[-3:])
+    last = g.iloc[-1] if len(g) else None
+    inb = "" if last is None or "in_bounds" not in g or pd.isna(last.get("in_bounds")) else ("in" if last.in_bounds else "out")
+    return f"{rally.reason}:{tail}:{inb}"
+
+
+def _match(truth, out, ev, near0):
+    near = sides(truth, near0)
+    rows, prev = [], -1
+    for i, p in enumerate(truth.itertuples()):
+        if pd.isna(p.winner_row):          # unexplained jump (cut video): no point to score, but keep its ends
+            prev = p.frame
+            continue
+        side = lambda row: "near" if row == near[i] else "far"
+        inside = out[(out.mid > prev) & (out.mid <= p.frame)]
+        called = inside[inside.called]
+        call = called.iloc[-1] if len(called) else None
+        rows.append({"point": p.point, "time_s": p.time_s, "truth": side(int(p.winner_row)),
+                     "server": side(int(p.server_row)) if pd.notna(p.server_row) else None,
+                     "rallies": len(inside), "called": call is not None,
+                     "app": None if call is None else call.winner,
+                     "app_server": None if not len(inside) else inside.iloc[-1].server,
+                     "extra": max(0, len(called) - 1),
+                     "why": None if call is not None or not len(inside) else _why(ev, inside.iloc[-1])})
+        prev = p.frame
+    return rows
+
+
+def outcomes(run):
+    """The app's rallies for one run, as the scorer uses them."""
+    ev = pd.read_csv(Path(run) / "rally_events_resolved.csv")
+    return ev, rally_outcomes.rally_outcomes(ev, fps=APP_FPS)
+
+
+def evaluate(vid, ev, out):
+    """One row per scoreboard point: truth, the app's call, and why it made none."""
+    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
+    truth["frame"] = (truth.time_s * APP_FPS).round().astype(int)    # truth frames count the source's fps (often 60)
+    out = out[~out.reason.isin(["no_hit_detected", "between_points"])].copy()
+    out["mid"] = (out.start_frame + out.end_frame) / 2
+    out["called"] = out.winner.isin(["near", "far"]) & out.loser.isin(["near", "far"])
+    df = pd.DataFrame(_match(truth, out, ev, NEAR_AT_START[vid]))
+    df["right"] = df.app == df.truth
+    return df
+
+
+def report(name, df):
+    n = len(df)
+    pct = lambda k, m: f"{k}/{m} ({100 * k / m:.0f}%)" if m else "-"
+    print(f"{name}: {n} points on the scoreboard")
+    print("  found      ", pct(int((df.rallies > 0).sum()), n))
+    print("  called     ", pct(int(df.called.sum()), n))
+    print("  right/call ", pct(int(df.right.sum()), int(df.called.sum())))
+    print("  server     ", pct(int((df.app_server == df.server).sum()), n))
+    print("  extra      ", int(df.extra.sum()), "awarded rallies beyond one per point")
+    print("  END-TO-END ", pct(int(df.right.sum()), n), "point winners")
+    print("  undecided because:", df.why.dropna().str.split(":").str[:2].str.join(":").value_counts().head(8).to_dict())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("vid")
+    ap.add_argument("run")
+    ap.add_argument("-v", action="store_true")
+    a = ap.parse_args()
+    df = evaluate(a.vid, *outcomes(a.run))
+    report(f"{a.vid} {Path(a.run).name}", df)
+    if a.v:
+        print(df.to_string(index=False))
+    return df
+
+if __name__ == "__main__":
+    main()

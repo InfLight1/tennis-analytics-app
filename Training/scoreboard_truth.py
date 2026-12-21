@@ -1,0 +1,198 @@
+"""Point winners from a video's on-screen scoreboard, so a match can be scored with no hand labels.
+
+Works on the two-row overlay in the SCOREBOARD videos (video_splits.py): name, serve dot, one game digit per
+set, and a white box with the points. Every half second the board is read by matching each glyph against
+labeled templates (Training/scoreboard_templates/<label>__<n>.png). A glyph that matches nothing is saved to
+Training/scoreboard_templates/_unknown/ for labeling (rename the file to "<label>__<n>.png" and move it up);
+rerun until none are left. Each stable change of the score is one point: the row whose score went up won it.
+
+Output Training/score_truth/<vid>.csv: point, frame (first frame the new score shows), winner_row (0 = top
+row, 1 = bottom), server_row, score_before, score_after, flag (a change the rules can't explain is flagged,
+not scored).
+
+Usage: python Training/scoreboard_truth.py <vid> [--video path] [--step 0.5]
+"""
+import argparse, glob, os, subprocess, sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parent.parent
+TPL = ROOT / "Training" / "scoreboard_templates"
+OUT = ROOT / "Training" / "score_truth"
+BOARD = (0, 880, 760, 1070)        # x0, y0, x1, y1 in 1920x1080 frame pixels
+ROWS = ((905, 980), (982, 1057))   # top and bottom row bands (same frame pixels)
+DIGIT_X0 = 440                     # game digits sit right of the names and the serve dot
+GLYPH = (24, 40)                   # w, h of a normalized glyph
+MATCH_MAX = 0.12                   # mean pixel disagreement allowed for a template match
+POINTS = {"0": 0, "15": 1, "30": 2, "40": 3, "A": 4}
+
+
+def norm(mask):
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    g = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1].astype(np.uint8) * 255
+    return cv2.resize(g, GLYPH, interpolation=cv2.INTER_AREA) > 127
+
+
+def load_templates():
+    tpl = []
+    for p in sorted(TPL.glob("*.png")):
+        tpl.append((p.name.split("__")[0], cv2.imread(str(p), 0) > 127))
+    return tpl
+
+
+def read_glyph(g, tpl, unknown):
+    best, lab = 1.0, None
+    for name, t in tpl:
+        d = np.mean(g != t)
+        if d < best:
+            best, lab = d, name
+    if best <= MATCH_MAX:
+        return lab
+    for u in unknown:
+        if np.mean(g != u) <= MATCH_MAX:
+            return None
+    unknown.append(g)
+    return None
+
+
+def read_row(img, hsv, band, tpl, unknown):
+    """(games list, points label, has serve dot) for one row, or None when the board isn't there."""
+    y0, y1 = band[0] - BOARD[1], band[1] - BOARD[1]
+    row, rhsv = img[y0:y1], hsv[y0:y1]
+    white = (rhsv[..., 2] > 200) & (rhsv[..., 1] < 50)
+    col = white.mean(axis=0) > 0.55                     # the white points box fills its columns
+    xs = np.nonzero(col)[0]
+    xs = xs[xs > DIGIT_X0]
+    if len(xs) < 40:
+        return None
+    bx0, bx1 = xs.min(), xs.max()
+    if bx1 - bx0 > 160:
+        return None
+    ys = np.nonzero(white[:, bx0:bx1 + 1].mean(axis=1) > 0.5)[0]
+    if len(ys) < 20:
+        return None
+    inner = row[ys.min() + 5:ys.max() - 4, bx0 + 5:bx1 - 4]   # inside the white box, borders left out
+    dark = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY) < 110
+    g = norm(dark)
+    pts = "blank" if g is None else read_glyph(g, tpl, unknown)
+    dot = ((rhsv[..., 0] > 15) & (rhsv[..., 0] < 40) & (rhsv[..., 1] > 120) & (rhsv[..., 2] > 120))[:, 380:DIGIT_X0 + 20].sum() > 40
+    digits = white[:, DIGIT_X0:bx0 - 6].astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(digits)
+    comps = sorted((s[0], i) for i, s in enumerate(stats) if i and s[3] > 25 and s[4] > 60)
+    games = []
+    for x, i in comps:
+        gg = norm(lab == i)
+        games.append(read_glyph(gg, tpl, unknown) if gg is not None else None)
+    return games, pts, dot
+
+
+def sample(video, step):
+    """ffmpeg decodes once and hands over only the board area, every step seconds (seeking 4K is too slow)."""
+    cap = cv2.VideoCapture(str(video))
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    cap.release()
+    w, h = BOARD[2] - BOARD[0], BOARD[3] - BOARD[1]
+    proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-an", "-vf",
+                             f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{BOARD[0]}:{BOARD[1]}",
+                             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
+    tpl, unknown, rows, i = load_templates(), [], [], 0
+    while True:
+        buf = proc.stdout.read(w * h * 3)
+        if len(buf) < w * h * 3:
+            break
+        img = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        top, bot = (read_row(img, hsv, b, tpl, unknown) for b in ROWS)
+        rows.append((int(round(i * step * fps)), top, bot))
+        i += 1
+    proc.wait()
+    return fps, rows, unknown
+
+
+def state_of(top, bot):
+    if top is None or bot is None:
+        return None
+    (g0, p0, d0), (g1, p1, d1) = top, bot
+    if None in g0 or None in g1 or p0 is None or p1 is None or len(g0) != len(g1) or not g0:
+        return None
+    return (tuple(g0), p0, tuple(g1), p1, 0 if d0 and not d1 else 1 if d1 and not d0 else None)
+
+
+def pval(p):
+    if p in POINTS:
+        return POINTS[p]
+    return int(p) if p.isdigit() else None
+
+
+def winner(a, b):
+    """Row that won the point taking score a to b, or None if the change isn't one point."""
+    ga, pa, gb, pb = (a[0], a[2]), (a[1], a[3]), (b[0], b[2]), (b[1], b[3])
+    if len(ga[0]) != len(gb[0]):                         # a set ended: a new set column appeared
+        if len(gb[0]) != len(ga[0]) + 1:
+            return None
+        up = [int(gb[r][len(ga[r]) - 1]) - int(ga[r][-1]) for r in (0, 1)]
+        return 0 if up == [1, 0] else 1 if up == [0, 1] else None
+    dg = [int(gb[r][-1]) - int(ga[r][-1]) for r in (0, 1)]
+    if any(int(x) != int(y) for r in (0, 1) for x, y in zip(ga[r][:-1], gb[r][:-1])):
+        return None
+    if dg in ([1, 0], [0, 1]):
+        return dg.index(1)
+    if dg != [0, 0]:
+        return None
+    va, vb = [pval(p) for p in pa], [pval(p) for p in pb]
+    if None in va or None in vb:
+        return None
+    d = [vb[r] - va[r] for r in (0, 1)]
+    if d in ([1, 0], [0, 1]):
+        return d.index(1)
+    if d == [-1, 0] and va == [4, 3]:                   # A-40 back to deuce: bottom row won
+        return 1
+    if d == [0, -1] and va == [3, 4]:
+        return 0
+    return None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("vid")
+    ap.add_argument("--video")
+    ap.add_argument("--step", type=float, default=0.5)
+    a = ap.parse_args()
+    video = a.video or glob.glob(str(ROOT / "Training" / "*" / f"{a.vid}*.mp4"))[0]
+    fps, rows, unknown = sample(video, a.step)
+    if unknown:
+        d = TPL / "_unknown"
+        d.mkdir(parents=True, exist_ok=True)
+        for i, g in enumerate(unknown):
+            cv2.imwrite(str(d / f"{a.vid}_{i:03d}.png"), g.astype(np.uint8) * 255)
+        print(f"{len(unknown)} unknown glyphs saved to {d}; label them and rerun")
+    states = [(f, state_of(t, b)) for f, t, b in rows]
+    stable, last, run = [], None, []
+    for f, s in states:                                  # a score counts once it shows on 2 samples in a row
+        if s is None:
+            run = []
+            continue
+        run = run + [(f, s)] if run and run[-1][1] == s else [(f, s)]
+        if len(run) == 2 and s != last:
+            stable.append(run[0])
+            last = s
+    out = []
+    for (f0, s0), (f1, s1) in zip(stable, stable[1:]):
+        w = winner(s0, s1)
+        out.append({"point": len(out) + 1, "frame": f1, "time_s": round(f1 / fps, 1), "winner_row": w,
+                    "server_row": s0[4], "score_before": str(s0), "score_after": str(s1),
+                    "flag": "" if w is not None else "unexplained"})
+    OUT.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(out)
+    df.to_csv(OUT / f"{a.vid}.csv", index=False)
+    print(f"{a.vid}: {len(stable)} scores, {len(df)} changes, {int((df.flag == '').sum()) if len(df) else 0} "
+          f"points read, {int((df.flag != '').sum()) if len(df) else 0} flagged; fps {fps:.2f}")
+
+
+if __name__ == "__main__":
+    main()

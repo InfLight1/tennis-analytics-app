@@ -72,7 +72,7 @@ def main():
     ap.add_argument("vid"); ap.add_argument("--pos", type=float, default=0.42); ap.add_argument("--pts"); ap.add_argument("--no-snap", action="store_true")
     a = ap.parse_args()
     courts = json.load(open(OUT))
-    cap = cv2.VideoCapture((glob.glob(f"Training/online_videos/{a.vid}*.mp4") + glob.glob(f"Training/exam_videos/{a.vid}*.mp4"))[0])
+    cap = cv2.VideoCapture((glob.glob(f"Training/online_videos/{a.vid}*.mp4") + glob.glob(f"Training/exam_videos/{a.vid}*.mp4") + glob.glob(f"Training/score_videos/{a.vid}.mp4") + glob.glob(f"Training/score_videos/{a.vid}*.mp4"))[0])
     cap.set(cv2.CAP_PROP_POS_FRAMES, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) * a.pos))
     ok, fr = cap.read()
     fr = al.mask_frame(cv2.resize(fr, (al.W, al.H), interpolation=cv2.INTER_AREA), a.vid)

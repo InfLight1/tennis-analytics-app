@@ -2,12 +2,17 @@
 from pathlib import Path
 import re
 
-DEVELOPMENT = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE")
+DEVELOPMENT = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE",
+               "lGhyuHr3yek", "mAZ0_2fYReU")   # scoreboard matches for tuning: night, day round robin (3 courts, cut _s1.._s3)
 EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "night",
               "KzFiUhCXeZU": "day", "pW4225TgwH8": "day",    # KzFi indoor (lit hall), pW42 clay
-              "kuFXRUjkfTE": "day", "YCRwTk-vIWs": "evening"}  # unedited college stream; dusk into lights, 4K
+              "kuFXRUjkfTE": "day", "YCRwTk-vIWs": "evening",   # kuFX 720p: reserved, not scored (app takes 1080p/4K)
+              "6yZtZLDnrpA": "indoor"}                         # 4K indoor mixed doubles, scoreboard
 # Point exam: one fixed camera per match. b0zY stays reserved but is a vlog (camera moves, talking head).
-POINT_EXAM = ("kuFXRUjkfTE", "FCoNsT2hgeY", "YCRwTk-vIWs", "KzFiUhCXeZU", "pW4225TgwH8", "mzwn-XM7fS8")
+POINT_EXAM = ("FCoNsT2hgeY", "YCRwTk-vIWs", "6yZtZLDnrpA", "KzFiUhCXeZU", "pW4225TgwH8", "mzwn-XM7fS8")
+# Point winners read from the on-screen scoreboard (no hand labels): Training/scoreboard_truth.py
+SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "dev", "mAZ0_2fYReU_s3": "dev",
+              "YCRwTk-vIWs": "exam", "6yZtZLDnrpA": "exam"}
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT)
 
 
