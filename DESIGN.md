@@ -1,6 +1,6 @@
 ## Approved A.3 website update · 2026-12-20
 
-The web theme uses Newsreader, ivory (#fcf8ef), pine (#032d20), emerald (#007348) and pale yellow (#d9ed83). See web_assets/theme.css for web tokens, 18px cards, dashboard and report overrides. Landing styles live in landing.css. Use the daylight racket, court and line-contact photos. Keep the bounce visible beside the copy or below it on narrow screens. The example follows scroll continuously with limited acceleration. Native app views retain the original tokens.
+New match opens directly on the input step, with a companion filming guide and saved reports below. Use upright Newsreader for headings and colour for emphasis. The web theme uses Newsreader, ivory (#fcf8ef), pine (#032d20), emerald (#007348) and pale yellow (#d9ed83). See web_assets/theme.css for web tokens, 18px cards, dashboard and report overrides. Landing styles live in landing.css. Use the daylight racket, court and line-contact photos. Keep the bounce visible beside the copy or below it on narrow screens. The example follows scroll continuously with limited acceleration. Native app views retain the original tokens.
 
 # Advantage AI design: "Court" (frozen 2026-11-02, landing added 2026-11-04)
 
