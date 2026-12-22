@@ -85,6 +85,16 @@ class BallFlight(unittest.TestCase):
         self.assertEqual(ev.in_bounds[ev.event_type == "bounce"].tolist(), [True, True, False])
         self.assertTrue((ev.formation_side == "near").all())
 
+    def test_a_ball_hidden_behind_the_player_does_not_split_the_rally(self):
+        """Nothing is seen between the bounce at the near player's feet and the hit after it."""
+        cam = phone()
+        balls, people, times = scene(cam)
+        balls = balls[(balls.frame <= times[3] - 3) | (balls.frame >= times[4] + 6)]
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS)
+        self.assertEqual(ev.rally_id.nunique(), 1)
+        self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
+        self.assertLessEqual(np.abs(ev.frame.to_numpy() - times).max(), 4)
+
     def test_a_ball_that_bounces_up_over_the_tape_was_not_a_net_ball(self):
         cam = phone()
         balls, people, times = scene(cam, WINNER)

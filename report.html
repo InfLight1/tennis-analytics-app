@@ -784,7 +784,7 @@ function reviewButtons() {
     return `<button type="button" class="watch-all" data-w="${id}" data-i="0" aria-controls="reviewSlot" aria-pressed="false">${PLAY_ICON} ${n} ${label}</button>`;
   }).join("");
   return buttons ? `<h3 class="sub-h">Review the calls</h3>
-    ${reviewGroup("unsure") ? '<p class="muted">On unsure calls, the app never saw the last ball land. Check those first.</p>' : ""}
+    ${reviewGroup("unsure") ? '<p class="muted">On unsure calls, the app lost sight of the ball on the last shot. Check those first.</p>' : ""}
     <div class="review-actions">${buttons}</div>
     <div id="callFeedback" class="call-feedback" tabindex="-1" role="status"></div>
     <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div>` : "";

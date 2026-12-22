@@ -35,6 +35,9 @@ P = dict(                # every tunable number
     land_net=50.0,       # cm from the net: a ball that comes down here was stopped by it
     land_late=0.5,       # s after the expected landing: later is the second bounce
     seen_to_ground=0.1,  # s of unseen flight allowed before an extrapolated landing may be called in
+    hidden_s=1.2,        # the ball may be hidden this long between a bounce and the hit after it (behind a player)
+    c_hidden=2.0,
+    hidden_speed=2500.0, # cm/s: how far it can have gone meanwhile
     c_net=5.0,
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
     c_hit_end=5.0,       # rally ending on a hit
@@ -600,6 +603,12 @@ def decode_chunk(fl, times, S=None):
         S = solve_all(fl, times)
     S = dict(S)
     S["sc"] = S["sc"] + 3.0 - P["c_event"] + np.where(tb == NT, 5.0 - P["c_net"], 0)[None]
+    span = (times[ib] - times[ia])[:, None]
+    count = np.concatenate([[0], np.cumsum(fl.linked)])
+    seen = count[np.searchsorted(fl.f, times[ib] - 1)] - count[np.searchsorted(fl.f, times[ia] + 2)]
+    hidden = ((S["sc"] < -1e8) & (seen[:, None] <= 3) & (((ta == BN) & (tb == HN)) | ((ta == BF) & (tb == HF)))[None]
+              & (span <= P["hidden_s"] * fps) & np.isfinite(S["p1"]).all(2))
+    S["sc"] = np.where(hidden, -P["miss"] * span - P["c_hidden"] - P["c_event"], S["sc"])
     S["sc"] = S["sc"] - P["c_over_tape"] * (_over_tape(fl, times)[ib][:, None] & (tb == NT)[None])
 
     into = [[] for _ in range(n)]      # pairs ending at node
@@ -673,6 +682,12 @@ def decode_chunk(fl, times, S=None):
                 cos = (hin * hout).sum(-1) / (ni * no + 1e-6)
                 cost += np.minimum(np.maximum(0.9 - cos, 0) * 8, 6)
                 cost += np.minimum(((no / (ni + 1e-6) - 0.68) / 0.22) ** 2, 9) * 0.4
+                unseen = hidden[np.ix_(q_out, kf)]
+                if unseen.any():                     # no flight to compare: could the ball have got to the player?
+                    gone = S["p1"][np.ix_(q_out, kf)][None, ..., :2] - pe[:, None, None, :2]
+                    speed = np.linalg.norm(gone, axis=-1) * fps / span[q_out]
+                    reach = np.clip((speed - P["hidden_speed"]) / 200, 0, 12)
+                    cost = np.where(unseen, reach, cost)
             v = prev[:, None, None] - cost
             arg = v.argmax(0)
             v = v.max(0) + sc
@@ -693,6 +708,7 @@ def decode_chunk(fl, times, S=None):
                 break
             q, k = pq, pk
         rallies.append([dict(fa=int(times[ia[q]]), fb=int(times[ib[q]]), ta=PAIRS[k][0], tb=PAIRS[k][1],
+                             hidden=bool(hidden[q, k]),
                              **{m: S[m][q, k] for m in ("p0", "p1", "v0", "v1", "s0", "se", "gain", "sc")})
                         for q, k in segs[::-1]])
     return rallies[::-1]
@@ -839,7 +855,7 @@ def _bounce_spot(seg_in, seg_out, fl, frame):
     if seg_in is not None:
         est.append(seg_in["p1"][:2])
         var.append(seg_in["se"] ** 2 + 25.0 ** 2)
-    if seg_out is not None and seg_out["ta"] in (BN, BF):
+    if seg_out is not None and seg_out["ta"] in (BN, BF) and not seg_out.get("hidden"):
         est.append(seg_out["p0"][:2])
         var.append(seg_out["s0"] ** 2 + 30.0 ** 2)
     a, z = np.searchsorted(fl.f, [frame - 1, frame + 2])
@@ -868,7 +884,7 @@ def _in_bounds(xy, sig):
 
 COLS = ["rally_id", "rally_start_frame", "rally_end_frame", "has_hit", "event_type", "frame", "player_side",
         "table_x", "table_y", "pos_source", "pos_offset_frames", "in_bounds", "estimated", "shot_type",
-        "shot_type_geometry_bounce_disagreement", "sigma_x", "sigma_y"]
+        "shot_type_geometry_bounce_disagreement", "sigma_x", "sigma_y", "ball_seen"]
 
 
 def to_rows(rallies, fl):
@@ -914,8 +930,11 @@ def to_rows(rallies, fl):
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,
                                pos_source="fitted", pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
                                in_bounds=_in_bounds(np.array([x, y]), sg) if kind == "bounce" else np.nan))
+        hits = [e["frame"] for e in ev if e["event_type"] == "hit"]
+        after = fl.f[fl.linked] - (hits[-1] if hits else 0)
+        seen = ((after > 0) & (after <= 1.5 * fl.fps)).sum() / (1.5 * fl.fps) if hits else np.nan   # share of frames
         for row in ev:
-            row.update(rally_id=rid, rally_start_frame=ev[0]["frame"], rally_end_frame=ev[-1]["frame"], has_hit=True)
+            row.update(ball_seen=seen, rally_id=rid, rally_start_frame=ev[0]["frame"], rally_end_frame=ev[-1]["frame"], has_hit=True)
         rows += ev
     return pd.DataFrame(rows, columns=COLS)
 

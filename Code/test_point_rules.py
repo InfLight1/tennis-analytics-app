@@ -51,6 +51,29 @@ class PointRules(unittest.TestCase):
         self.assertEqual(out.reason[0], "continued")
         self.assertEqual(out.winner.tolist(), [None, "near"])
 
+    def test_a_ball_lost_for_eight_seconds_is_still_one_point(self):
+        def found_again(gap):
+            return decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
+                          rally(2, 190 + gap, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT]))
+        self.assertEqual(found_again(8 * 30).winner.tolist(), [None, "near"])
+        self.assertEqual(found_again(12 * 30).point.tolist(), [0, 1])
+
+    def test_a_missed_serve_that_is_hit_back_before_a_cut_is_still_a_fault(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_LONG, RETURN], 0),
+                     rally(2, 400, [SERVE_AD, SERVE_IN, RETURN, RETURN_OUT], 1, cut=True))
+        self.assertEqual((out.reason[0], out.winner.tolist()), ("first_serve_fault", [None, "near"]))
+
+    def test_an_ace_before_a_cut_is_a_point(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN], 0),
+                     rally(2, 400, [("hit", "far", 2400.0, 200.0, None), RETURN_OUT], 1, cut=True))
+        self.assertEqual(out.winner.tolist(), ["near", "near"])
+
+    def test_a_short_end_of_a_long_rally_is_not_a_missed_serve(self):
+        long = [SERVE, SERVE_IN, RETURN, RETURN_IN, ("hit", "near", 100.0, 400.0, None), ("bounce", "", 1700.0, 400.0, True)]
+        out = decide(rally(1, 100, long, 0), rally(2, 340, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT]),
+                     rally(3, 800, [SERVE_AD, SERVE_IN], 1, cut=True))
+        self.assertEqual(out.point.tolist(), [0, 0, 1])
+
     def test_cut_starts_a_new_point(self):
         out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
                      rally(2, 280, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT], cut=True))
@@ -76,6 +99,12 @@ class PointRules(unittest.TestCase):
         out = decide(seen, unseen)
         self.assertEqual(out.winner.tolist(), ["near", "near"])
         self.assertEqual(out.unsure.tolist(), [False, True])
+
+    def test_a_ball_hardly_seen_after_the_last_hit_is_marked_unsure(self):
+        ends = [rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 0), rally(2, 1100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 1, deuce=False)]
+        for share, rows in zip((0.9, 0.2), ends):
+            [r.update(ball_seen=share) for r in rows]
+        self.assertEqual(decide(*ends).unsure.tolist(), [False, True])
 
     def test_formation_names_the_server(self):
         out = decide(rally(1, 100, [RETURN, RETURN_OUT], 0, side="near"))

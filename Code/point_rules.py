@@ -10,11 +10,13 @@ import pandas as pd
 import config
 
 OTHER = {"near": "far", "far": "near"}
-CHAIN_S = 7.0               # play that starts again this soon belongs to the same point
+CHAIN_S = 10.0              # play that starts again this soon, with no new line-up to serve, belongs to the same point
 SECOND_SERVE_S = 20.0       # a second serve comes this soon after the fault
 SHORT_S = 2.5               # a piece this short can be a missed serve
+FAULT_S = 3.0               # the same across a cut in the video: the returner often still hits the missed serve back
 RALLY_S = 4.0               # a piece longer than this was a real rally, not a fault
 SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the same spot means a second serve
+SEEN_LITTLE = 0.4           # the ball is in fewer of the frames after the last hit than this: the ending is a guess
 SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
 
 
@@ -47,12 +49,17 @@ def group_pieces(events, out, fps):
             else:
                 points.append(dict(rows=[i], fo=None, serve=None))
             continue
-        again = not e.cut_before and cur["fo"] and fo[1:] == cur["fo"][1:]
+        again = cur["fo"] and fo[1:] == cur["fo"][1:]
         if again and fo[0] == cur["fo"][0] and gap <= CHAIN_S:
             cur["rows"].append(i)
             continue
-        rally = cur["serve"] is not None and (prev.end_frame - out.start_frame[cur["serve"]]) / fps > RALLY_S
-        if again and not rally and gap <= SECOND_SERVE_S:
+        played = (prev.end_frame - out.start_frame[cur["serve"] if cur["serve"] is not None else cur["rows"][0]]) / fps
+        if e.cut_before:
+            ace = prev.n_hits == 1 and prev.winner == cur["fo"][1] if cur["fo"] else False
+            missed = again and fo[0] != cur["fo"][0] and played <= FAULT_S and not ace
+        else:
+            missed = again and played <= RALLY_S
+        if missed and (r.start_frame - prev.end_frame) / fps <= SECOND_SERVE_S:
             cur["rows"].append(i)
             cur["serve"], cur["fo"] = i, fo
         else:
@@ -74,11 +81,11 @@ def _second_serve(a, b, hits, fo_a, fo_b, fps):
     return abs(ha.table_y - hb.table_y) < SAME_SPOT_CM
 
 
-def _landing_not_seen(events, rally_id):
-    """The rally's last shot was never seen coming down, so its winner is a guess: right 55% of the time on the tuning
-    matches, against 85% for the other calls (2026-12-21)."""
+def _ending_not_seen(events, rally_id):
+    """The ball was hardly seen after the rally's last hit, or never seen coming down, so the winner is a guess: right
+    63% of the time on the tuning matches, against 89% for the other calls (2026-12-21)."""
     last = events[events.rally_id == rally_id].sort_values("frame").iloc[-1]
-    if last.event_type == "hit":
+    if last.event_type == "hit" or last.get("ball_seen", 1.0) < SEEN_LITTLE:
         return True
     return last.event_type == "bounce" and last.pos_source != "measured" and not (
         pd.notna(last.in_bounds) and not last.in_bounds)
@@ -110,5 +117,5 @@ def decide(events, out, fps=config.TRACKER_FRAME_RATE):
                 out.loc[last, "serve_fault"] = len(h) == 1 and hitter == server       # nothing but a missed serve
         if p["fo"]:
             out.loc[last, "server"] = server
-        out.loc[last, "unsure"] = out.winner[last] in OTHER and _landing_not_seen(events, r.rally_id)
+        out.loc[last, "unsure"] = out.winner[last] in OTHER and _ending_not_seen(events, r.rally_id)
     return out
