@@ -249,6 +249,8 @@ cpu_image = (
         "anthropic==1.11.0",   # insights.py (Week 2 #8): one Claude call per job
         "boto3>=1.35",         # direct-to-storage uploads (Cloudflare R2, S3-compatible), off until the r2 secret exists
     )
+    # The 3D step runs one worker per core; without this each worker also starts its own set of threads.
+    .env({"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"})
     # Added LAST so editing pipeline code doesn't invalidate the pip layers above.
     .add_local_dir(
         "Code",
@@ -805,7 +807,7 @@ def _raw_boxes(p: dict):
     return tables
 
 
-# cpu=16: the 3D ball flights are fitted in parallel, one stretch of play per core
+# cpu=16: the 3D ball flights are fitted in small batches on every core
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600,  # 50-60 min videos need more than 30 min headroom
               # ANTHROPIC_API_KEY for insights.py; created with
               # `modal secret create anthropic ANTHROPIC_API_KEY=...`
@@ -862,7 +864,7 @@ def run_cpu_pipeline_remote(job_id: str):
             boxes = _raw_boxes(p)
             if boxes:
                 events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
-                                             camera_steady.load_path(p["camera_path"]), workers=16)
+                                             camera_steady.load_path(p["camera_path"]), workers=32)   # cpu=16 is 32 threads
         except Exception as e:
             print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
 

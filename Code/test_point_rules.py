@@ -69,6 +69,14 @@ class PointRules(unittest.TestCase):
         out = decide(rally(1, 100, [("hit", "far", 2400.0, 200.0, None)], formation=0, side="near"))
         self.assertEqual((out.winner[0], out.server[0], bool(out.serve_fault[0])), ("near", "near", False))
 
+    def test_a_landing_nobody_saw_is_marked_unsure(self):
+        seen = rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], formation=0)
+        unseen = rally(2, 1100, [SERVE_AD, SERVE_IN, RETURN, ("bounce", "", 400.0, 400.0, None)], formation=1, deuce=False)
+        unseen[-1]["pos_source"] = "fitted"
+        out = decide(seen, unseen)
+        self.assertEqual(out.winner.tolist(), ["near", "near"])
+        self.assertEqual(out.unsure.tolist(), [False, True])
+
     def test_formation_names_the_server(self):
         out = decide(rally(1, 100, [RETURN, RETURN_OUT], 0, side="near"))
         self.assertEqual(out.server[0], "near")

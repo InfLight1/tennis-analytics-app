@@ -2,6 +2,8 @@
 itself, red = a moment after, each in grey. A moving ball leaves a coloured streak; things that stand still
 (lights, posts, balls lying on court, painted lines) stay grey. ~1/30 s between moments at any frame rate."""
 from pathlib import Path
+import queue
+import threading
 
 import cv2
 import numpy as np
@@ -42,3 +44,37 @@ def read_frames(cap, width, k):
         yield fr, (motion_image(buf[max(0, n - k)], fr, buf[min(nxt - 1, n + k)]) if k else fr)
         buf.pop(n - k, None)   # the next frame needs n + 1 - k onwards
         n += 1
+
+
+def read_ahead(items, size=8):
+    """The same items in the same order, made on a second thread, so the video decodes while the GPU works."""
+    q, done, stop = queue.Queue(size), object(), threading.Event()
+
+    def put(x):
+        while not stop.is_set():
+            try:
+                q.put(x, timeout=0.2)
+                return
+            except queue.Full:
+                pass
+
+    def fill():
+        try:
+            for x in items:
+                put(x)
+                if stop.is_set():
+                    return
+            put(done)
+        except BaseException as e:   # shown to the reader, not lost on this thread
+            put(e)
+
+    worker = threading.Thread(target=fill, daemon=True)
+    worker.start()
+    try:
+        while (x := q.get()) is not done:
+            if isinstance(x, BaseException):
+                raise x
+            yield x
+    finally:
+        stop.set()
+        worker.join()

@@ -95,6 +95,22 @@ class BallFlight(unittest.TestCase):
         fl_times = np.array([times[-1], times[-1] + 27])
         self.assertEqual(self._over_tape(balls, cam, fl_times), [True, False])
 
+    def test_a_lob_that_leaves_the_picture_is_read_where_it_lands(self):
+        """A far player's lob is out of sight for most of its flight; only its landing is seen."""
+        cam = phone()
+        path = np.concatenate([flight((2450, 400, 100), (60, 380, 3.3), 60), flight((60, 380, 3.3), (-330, 380, 150), 16)])
+        px, size = cam.project(path)[0], 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
+        balls = pd.DataFrame(dict(frame=100 + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
+                                  y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
+        balls = balls[(balls.frame < 104) | (balls.frame > 150)]
+        f, p = ball_flight.ball_arrays(balls)
+        fl = ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan))
+        frame, after = ball_flight.seen_landing(fl, 100, 300)
+        self.assertLessEqual(abs(frame - 160), 1)
+        spot, sigma = ball_flight._bounce_spot(None, after, fl, frame)
+        self.assertLess(np.hypot(spot[0] - 60, spot[1] - 380), 25)
+        self.assertIsNone(ball_flight.seen_landing(fl, 100, 300, expected=130))      # far too late: a second bounce
+
     @staticmethod
     def _over_tape(balls, cam, times):
         """The rule on its own: seen above the tape after the bounce, not after the ball is gone."""
@@ -112,6 +128,17 @@ class BallFlight(unittest.TestCase):
         half_p[["x1", "y1", "x2", "y2"]] /= 2
         half = point_finder.find_events(half_b, half_p, court_matrix(cam) @ np.diag([2.0, 2.0, 1.0]), 1920, cam, FPS)
         self.assertEqual(full.frame.tolist(), half.frame.tolist())
+
+    def test_sharing_the_work_gives_the_same_events(self):
+        """Two stretches of play, the first too long for one batch."""
+        cam = phone()
+        balls, people, _ = scene(cam)
+        balls = pd.concat([balls.assign(frame=balls.frame + k) for k in (0, 190, 600)], ignore_index=True)
+        people = pd.concat([people.assign(frame=people.frame + k) for k in range(0, 1000, int(people.frame.max()) + 1)])
+        times = ball_flight.candidate_times(*ball_flight.ball_arrays(balls[balls.frame < 600]))
+        self.assertGreater(len(ball_flight.time_pairs(times, FPS)[0]), ball_flight.BATCH)
+        alone, shared = (point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, workers=w) for w in (1, 2))
+        pd.testing.assert_frame_equal(alone, shared)
 
     def test_ball_on_the_next_court_is_left_out(self):
         cam = phone()

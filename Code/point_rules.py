@@ -74,10 +74,22 @@ def _second_serve(a, b, hits, fo_a, fo_b, fps):
     return abs(ha.table_y - hb.table_y) < SAME_SPOT_CM
 
 
+def _landing_not_seen(events, rally_id):
+    """The rally's last shot was never seen coming down, so its winner is a guess: right 55% of the time on the tuning
+    matches, against 85% for the other calls (2026-12-21)."""
+    last = events[events.rally_id == rally_id].sort_values("frame").iloc[-1]
+    if last.event_type == "hit":
+        return True
+    return last.event_type == "bounce" and last.pos_source != "measured" and not (
+        pd.notna(last.in_bounds) and not last.in_bounds)
+
+
 def decide(events, out, fps=config.TRACKER_FRAME_RATE):
-    """Outcome rows with one award per point. Earlier pieces lose their winner: 'first_serve_fault' or 'continued'."""
+    """Outcome rows with one award per point. Earlier pieces lose their winner: 'first_serve_fault' or 'continued'.
+    unsure: calls worth a look by the players."""
     out = out.sort_values("start_frame").reset_index(drop=True).copy()
     out["point"] = -1
+    out["unsure"] = False
     for k, p in enumerate(group_pieces(events, out, fps)):
         rows, last = p["rows"], p["rows"][-1]
         out.loc[rows, "point"] = k
@@ -98,4 +110,5 @@ def decide(events, out, fps=config.TRACKER_FRAME_RATE):
                 out.loc[last, "serve_fault"] = len(h) == 1 and hitter == server       # nothing but a missed serve
         if p["fo"]:
             out.loc[last, "server"] = server
+        out.loc[last, "unsure"] = out.winner[last] in OTHER and _landing_not_seen(events, r.rally_id)
     return out

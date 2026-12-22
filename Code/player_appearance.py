@@ -23,6 +23,7 @@ rally_end_swaps returns {rally_id: swapped} where swapped = player_1 is at
 the FAR end, or None when neither signal can be trusted; scoring then falls
 back to the game-count rule.
 """
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -32,6 +33,8 @@ import config
 
 NET_X = config.NET_POSITION_OFFSET
 FRAMES_PER_RALLY = 4
+SKIP_FRAMES = 150            # read on instead of jumping when the next frame is this close
+WORKERS = 8                  # rallies looked at side by side
 MIN_OUTFIT_DISTANCE = 18.0   # Lab units between the two players' reference colours
 SMOOTH = 2                   # majority over +/-2 rallies
 
@@ -93,29 +96,42 @@ def _colour_swaps(video_path, match_df, events_df):
     by_frame = {f: g for f, g in players.groupby("frame")}
     rallies = _rally_spans(events_df)
 
-    cap = cv2.VideoCapture(str(video_path))
+    def read(spans):
+        """Shirt colours of some rallies, each worker with the video open for itself."""
+        cap, out, at = cv2.VideoCapture(str(video_path)), {}, None       # at = the frame that would be read next
+        try:
+            for rid, lo, hi in spans:
+                near, far = [], []
+                for f in np.linspace(lo, hi, FRAMES_PER_RALLY).astype(int):
+                    g = by_frame.get(int(f))
+                    if g is None:
+                        continue
+                    if at is None or not 0 <= f - at <= SKIP_FRAMES:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
+                    else:                                  # a jump decodes from the last key picture again; reading on doesn't
+                        for _ in range(f - at):
+                            cap.grab()
+                    ok, frame = cap.read()
+                    at = int(f) + 1 if ok else None
+                    if not ok:
+                        continue
+                    for half, side in ((g[g["table_x"] < NET_X], near), (g[g["table_x"] >= NET_X], far)):
+                        if len(half):
+                            r = half.loc[((half["x2"] - half["x1"]) * (half["y2"] - half["y1"])).idxmax()]
+                            c = _torso_colour(frame, (r["x1"], r["y1"], r["x2"], r["y2"]))
+                            if c is not None:
+                                side.append(c)
+                if near and far:
+                    out[int(rid)] = (np.median(near, axis=0), np.median(far, axis=0))
+        finally:
+            cap.release()
+        return out
+
+    spans = [(rid, lo, hi) for rid, (lo, hi) in rallies.iterrows()]
     sigs = {}
-    try:
-        for rid, (lo, hi) in rallies.iterrows():
-            near, far = [], []
-            for f in np.linspace(lo, hi, FRAMES_PER_RALLY).astype(int):
-                g = by_frame.get(int(f))
-                if g is None:
-                    continue
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
-                ok, frame = cap.read()
-                if not ok:
-                    continue
-                for half, out in ((g[g["table_x"] < NET_X], near), (g[g["table_x"] >= NET_X], far)):
-                    if len(half):
-                        r = half.loc[((half["x2"] - half["x1"]) * (half["y2"] - half["y1"])).idxmax()]
-                        c = _torso_colour(frame, (r["x1"], r["y1"], r["x2"], r["y2"]))
-                        if c is not None:
-                            out.append(c)
-            if near and far:
-                sigs[int(rid)] = (np.median(near, axis=0), np.median(far, axis=0))
-    finally:
-        cap.release()
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for part in pool.map(read, [spans[i::WORKERS] for i in range(WORKERS)]):
+            sigs.update(part)
 
     if len(sigs) < 3:
         return None

@@ -757,6 +757,7 @@ function possiblePoints(c) {
 }
 const REVIEW_GROUPS = {
   uncalled: ["No winner called", "uncalled point"],
+  unsure: ["Unsure call", "unsure call"],
   uncertain_serve: ["Uncertain serve", "uncertain serve"],
   reviewed: ["Reviewed call", "reviewed clip"],
   called: ["Point winner", "called point"],
@@ -783,6 +784,7 @@ function reviewButtons() {
     return `<button type="button" class="watch-all" data-w="${id}" data-i="0" aria-controls="reviewSlot" aria-pressed="false">${PLAY_ICON} ${n} ${label}</button>`;
   }).join("");
   return buttons ? `<h3 class="sub-h">Review the calls</h3>
+    ${reviewGroup("unsure") ? '<p class="muted">On unsure calls, the app never saw the last ball land. Check those first.</p>' : ""}
     <div class="review-actions">${buttons}</div>
     <div id="callFeedback" class="call-feedback" tabindex="-1" role="status"></div>
     <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div>` : "";
@@ -898,7 +900,7 @@ function sureHtml(idp) {
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
     m.type === "doubles" && "Doubles tracking and point calls are unverified. Each side represents a team.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking is below target in daylight and at night. Evening performance is unverified. Check the clips before acting on a fix."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On one evening match kept for testing, it named the right winner for 45 of 70 points (64%). Check the clips before acting on a fix."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>
@@ -908,7 +910,7 @@ function sureHtml(idp) {
     ${details.map(text => `<p>${esc(text)}</p>`).join("")}
     <p>On one match labeled by hand, it named the right winner for 17 of 20 points (85%); 6 of those were first-serve faults it had to work out. Accuracy for this match is unknown.</p>
     <details><summary>What the ball tracker picked up</summary>
-      <p>On three 1080p development videos, the tracker found the ball in play in 103 of 157 daylight frames and 32 of 67 night frames. When there was no ball in play, it still marked one in 22 of 43 daylight frames and 10 of 33 night frames.</p>
+      <p>On three 1080p development videos, the tracker found the ball in play in 113 of 157 daylight frames and 47 of 67 night frames. When there was no ball in play, it still marked one in 26 of 43 daylight frames and 16 of 33 night frames.</p>
     </details>
   </section>`;
 }

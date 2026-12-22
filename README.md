@@ -104,7 +104,7 @@ To test the app, I labeled one full match by hand, point by point, and compared 
 - It picked the correct winner for **17 of 20 points (85%)**, and every winner it called was right. For the other 3 it called no winner rather than a wrong one.
 - 6 of those 20 were first serves the app had to work out were faults.
 - It named the right server for **every point it found**, which matters because the two-serve rule depends on knowing who is serving.
-- This is one match on one court. New courts, doubles and night matches are not measured yet, and **filming more matches for final validation is next**.
+- That is one match on one court. On an evening match on a court the app had never seen, scored against the on-screen scoreboard, it picked the right winner for **45 of 70 points (64%)**. Doubles is not measured yet, and **filming more matches for final validation is next**.
 
 ## What I'm improving
 

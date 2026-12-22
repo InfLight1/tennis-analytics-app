@@ -33,6 +33,21 @@ class MotionFrames(unittest.TestCase):
         whole = moments(motion_frames.read_frames(Video(), None, 1))
         self.assertEqual(moments(motion_frames.read_frames(Video(4), None, 1))[1:], whole[5:])
 
+    def test_reading_ahead_changes_nothing(self):
+        self.assertEqual(moments(motion_frames.read_ahead(motion_frames.read_frames(Video(), None, 1), 2)),
+                         moments(motion_frames.read_frames(Video(), None, 1)))
+
+    def test_reading_ahead_can_stop_early_and_reports_errors(self):
+        ahead = motion_frames.read_ahead(iter(range(100)), 2)
+        self.assertEqual(next(ahead), 0)
+        ahead.close()
+
+        def broken():
+            yield 1
+            raise OSError("video ended badly")
+        with self.assertRaises(OSError):
+            list(motion_frames.read_ahead(broken()))
+
     def test_only_motion_weights_read_motion(self):
         self.assertTrue(motion_frames.reads_motion("/data/models/tennis_ball_motion.pt"))
         self.assertFalse(motion_frames.reads_motion("/data/models/tennis_ball_best.pt"))

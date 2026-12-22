@@ -121,7 +121,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
-        fields += [c for c in ("point",) if c in outcomes]
+        fields += [c for c in ("point", "unsure") if c in outcomes]
         attempts = outcomes[fields].astype(object).where(outcomes[fields].notna(), None)
         result["_review_basis"] = {
             "fps": float(fps), "attempts": attempts.to_dict("records"),
@@ -155,6 +155,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "loser": m.get(o.loser) if rid in scored else None,
             "shots": int(o.n_hits),
             "manual": getattr(o, "manual", ""),
+            "unsure": bool(getattr(o, "unsure", False)),
             "start_frame": int(rally_start.get(rid, 0)),
             "end_frame": int(rally_end.get(rid, 0)),
         })
@@ -324,7 +325,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
     if fps:
         out["points"] = _points_timeline(per_point, side_maps, rally_start, rally_end, fps)
         groups = {"uncalled": unresolved, "uncertain_serve": unconfirmed,
-                  "first_fault": first_faults, "called": points,
+                  "unsure": points[points.unsure], "first_fault": first_faults, "called": points[~points.unsure],
                   "reviewed": reviewed}
         out["review"] = {}
         for group, rows in groups.items():

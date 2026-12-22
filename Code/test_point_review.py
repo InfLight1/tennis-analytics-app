@@ -55,6 +55,17 @@ class Scoring(unittest.TestCase):
         self.assertEqual(view["match"]["points_scored"], 1)
         self.assertEqual(view["players"][P1]["stats"]["serve"]["double_faults"], 1)
 
+    def test_an_unsure_call_leaves_the_list_once_it_is_reviewed(self):
+        base = sample()
+        for attempt in base["_review_basis"]["attempts"]:
+            attempt["unsure"] = attempt["rally_id"] == 3
+        ids = lambda view, group: [clip["rally_id"] for clip in view["review"][group]]
+        view = review.project(base, review.change(base, {}, 2, choice()))
+        self.assertEqual((ids(view, "unsure"), ids(view, "reviewed")), ([3], [2]))
+        self.assertNotIn(3, ids(view, "called"))
+        view = review.project(base, review.change(view, {}, 3, choice()))
+        self.assertEqual((ids(view, "unsure"), ids(view, "reviewed")), ([], [3]))
+
     def test_fault_and_replay_do_not_award_points(self):
         base = sample()
         original = json.dumps(base)

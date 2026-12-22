@@ -325,46 +325,48 @@ def detect_chunk(
     zoom_box = far_court_box(matrix, frame_w, frame_h) if config.BALL_FAR_ZOOM and matrix is not None and not motion else None
     first = max(0, start_frame - step)                 # the first motion picture needs the frame before it
     cap = _open_at_frame(video_path, cap, first)
-    frames = motion_frames.read_frames(cap, width, step)
+    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, width, step))
     for _ in range(start_frame - first):
         next(frames, None)
 
     ball_candidates, player_rows = [], []
     frame_num = start_frame
-    while frame_num < end_frame:
-        frame, ball_view = next(frames, (None, None))
-        if frame is None:
-            break
-        r = ball_model(ball_view, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
-                       verbose=False, **precision)[0]
-        found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
-        if zoom_box:
-            if far_model is not None:
-                found = [(b, c) for b, c in found if not in_box((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, zoom_box)]
-            found += far_zoom_boxes(far_model or ball_model, frame, zoom_box, [b for b, _ in found],
-                                    config.BALL_LINK_CONF_MIN, precision)
-        for box, conf in found:
-            x1, y1, x2, y2 = (v * scale for v in box)
-            ball_candidates.append({
-                "frame": frame_num, "track_id": -1,
-                "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
-                "x1": x1, "y1": y1, "x2": x2, "y2": y2, "confidence": float(conf),
-            })
+    try:
+        while frame_num < end_frame:
+            frame, ball_view = next(frames, (None, None))
+            if frame is None:
+                break
+            r = ball_model(ball_view, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
+                           verbose=False, **precision)[0]
+            found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
+            if zoom_box:
+                if far_model is not None:
+                    found = [(b, c) for b, c in found if not in_box((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, zoom_box)]
+                found += far_zoom_boxes(far_model or ball_model, frame, zoom_box, [b for b, _ in found],
+                                        config.BALL_LINK_CONF_MIN, precision)
+            for box, conf in found:
+                x1, y1, x2, y2 = (v * scale for v in box)
+                ball_candidates.append({
+                    "frame": frame_num, "track_id": -1,
+                    "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
+                    "x1": x1, "y1": y1, "x2": x2, "y2": y2, "confidence": float(conf),
+                })
 
-        pr = player_model(frame, classes=[0], conf=config.PLAYER_CONF_THRESHOLD,
-                          imgsz=config.INFERENCE_IMGSZ, verbose=False)[0]
-        det = player_tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
-        for i, (x1, y1, x2, y2) in enumerate((det.xyxy * scale).tolist()):
-            tid = int(det.tracker_id[i]) + player_track_id_offset if det.tracker_id is not None else -1
-            player_rows.append({
-                "frame": frame_num, "type": "player", "track_id": tid,
-                "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
-                "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                "confidence": float(det.confidence[i]),
-            })
-        frame_num += 1
-
-    cap.release()
+            pr = player_model(frame, classes=[0], conf=config.PLAYER_CONF_THRESHOLD,
+                              imgsz=config.INFERENCE_IMGSZ, verbose=False)[0]
+            det = player_tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
+            for i, (x1, y1, x2, y2) in enumerate((det.xyxy * scale).tolist()):
+                tid = int(det.tracker_id[i]) + player_track_id_offset if det.tracker_id is not None else -1
+                player_rows.append({
+                    "frame": frame_num, "type": "player", "track_id": tid,
+                    "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
+                    "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                    "confidence": float(det.confidence[i]),
+                })
+            frame_num += 1
+    finally:
+        frames.close()             # stop reading before the video is closed
+        cap.release()
     print(f"Chunk {start_frame}-{end_frame}: {frame_num - start_frame} frames, "
           f"{len(ball_candidates)} ball candidates, {len(player_rows)} player rows "
           f"(imgsz {ball_imgsz}, half={half})")

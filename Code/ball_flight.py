@@ -30,6 +30,10 @@ P = dict(                # every tunable number
     c_event=4.5,         # what one more hit or bounce must be worth, in well-explained frames
     c_rally=14.0,
     rest_s=2.0,          # nobody serves again sooner than this after a rally
+    land_s=2.6,          # a shot lands within this
+    land_score=5.0,      # how well the flight up from a seen landing must fit
+    land_net=50.0,       # cm from the net: a ball that comes down here was stopped by it
+    land_late=0.5,       # s after the expected landing: later is the second bounce
     seen_to_ground=0.1,  # s of unseen flight allowed before an extrapolated landing may be called in
     c_net=5.0,
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
@@ -531,7 +535,7 @@ class Flights:
 
 
 # ------------------------------------------------------------------ decoding
-CACHE = None       # a folder: keep solved flights between tuning runs (rule changes then rerun in seconds)
+CACHE = None       # a folder: keep solved flights between tuning runs (rule changes then rerun in seconds; workers=1 only)
 
 
 def _cache_file(fl, times):
@@ -541,40 +545,59 @@ def _cache_file(fl, times):
     return os.path.join(CACHE, h.hexdigest() + ".npy")
 
 
-def decode_chunk(fl, times):
-    """Best sequence of rallies over one stretch of continuous ball data."""
-    n = len(times)
-    fps = fl.fps
+BATCH = 300        # pairs of times solved together
+SOLVED = ("sc", "p0", "p1", "v0", "v1", "s0", "se", "gain")
+
+
+def time_pairs(times, fps):
+    """Every start and end a flight could have, shortest flights first."""
     ia, ib = [], []
-    for i in range(n):
+    for i in range(len(times)):
         j = i + 1
-        while j < n and times[j] - times[i] <= P["max_span"] * fps:
+        while j < len(times) and times[j] - times[i] <= P["max_span"] * fps:
             if times[j] - times[i] >= 5:
                 ia.append(i)
                 ib.append(j)
             j += 1
-    if not ia:
-        return []
-    ia, ib = np.array(ia), np.array(ib)
-    npair, nk = len(ia), len(PAIRS)
+    ia, ib = np.array(ia, int), np.array(ib, int)
     order = np.argsort(times[ib] - times[ia], kind="stable")
-    ia, ib = ia[order], ib[order]
-    keys = ("sc", "p0", "p1", "v0", "v1", "s0", "se", "gain")
+    return ia[order], ib[order]
+
+
+def solve_batch(fl, times, s):
+    """Pairs s to s + BATCH, each as every kind of flight."""
+    a, b = (v[s:s + BATCH] for v in time_pairs(times, fl.fps))
+    nk = len(PAIRS)
+    ta, tb = np.array(PAIRS).T
+    out = fl.score(np.repeat(times[a], nk), np.repeat(times[b], nk), np.tile(ta, len(a)), np.tile(tb, len(a)))
+    return {k: v.reshape(len(a), nk, *v.shape[1:]) for k, v in zip(SOLVED, out)}
+
+
+def _joined(parts):
+    return {k: np.concatenate([p[k] for p in parts]) for k in SOLVED}
+
+
+def solve_all(fl, times):
     ck = _cache_file(fl, times)
-    store = {k: [] for k in keys}
-    B = 300
-    ta = np.array([a for a, b in PAIRS])
-    tb = np.array([b for a, b in PAIRS])
-    S = np.load(ck, allow_pickle=True).item() if ck and os.path.exists(ck) else None
-    for s in range(0, npair, B) if S is None else ():
-        a, b = ia[s:s + B], ib[s:s + B]
-        out = fl.score(np.repeat(times[a], nk), np.repeat(times[b], nk), np.tile(ta, len(a)), np.tile(tb, len(a)))
-        for k, v in zip(keys, out):
-            store[k].append(v.reshape(len(a), nk, *v.shape[1:]))
+    if ck and os.path.exists(ck):
+        return np.load(ck, allow_pickle=True).item()
+    S = _joined([solve_batch(fl, times, s) for s in range(0, len(time_pairs(times, fl.fps)[0]), BATCH)])
+    if ck:
+        np.save(ck, {k: v.astype(np.float32) for k, v in S.items()}, allow_pickle=True)
+    return S
+
+
+def decode_chunk(fl, times, S=None):
+    """Best sequence of rallies over one stretch of continuous ball data. S: its solved flights, when already done."""
+    n = len(times)
+    fps = fl.fps
+    ia, ib = time_pairs(times, fps)
+    if not len(ia):
+        return []
+    npair, nk = len(ia), len(PAIRS)
+    ta, tb = np.array(PAIRS).T
     if S is None:
-        S = {k: np.concatenate(v) for k, v in store.items()}
-        if ck:
-            np.save(ck, {k: v.astype(np.float32) for k, v in S.items()}, allow_pickle=True)
+        S = solve_all(fl, times)
     S = dict(S)
     S["sc"] = S["sc"] + 3.0 - P["c_event"] + np.where(tb == NT, 5.0 - P["c_net"], 0)[None]
     S["sc"] = S["sc"] - P["c_over_tape"] * (_over_tape(fl, times)[ib][:, None] & (tb == NT)[None])
@@ -732,6 +755,35 @@ def _toss_bonus(fl, times):
 
 
 # ------------------------------------------------------------------ where the last shot went
+def seen_landing(fl, frame, next_frame, expected=None):
+    """The first bounce that can be seen after a rally's last hit: the ball drops to a lowest point in the picture and
+    flies on upwards from the ground there. Works without the flight before it (a lob leaves the picture).
+    Returns (frame, segment after the bounce) or None. expected: frame the flight before it should land."""
+    fps = fl.fps
+    stop = min(frame + int(P["land_s"] * fps), next_frame - 5)
+    a, z = np.searchsorted(fl.f, [frame + int(0.25 * fps), stop + 1])
+    y = fl.px[:, 1]
+    for i in range(a, z):
+        b = int(fl.f[i])
+        before, after = np.searchsorted(fl.f, [b - 5, b + 6])
+        if i - before < 3 or after - i - 1 < 3 or y[i] < y[before:after].max():
+            continue
+        if y[i] - y[before] < 10 or y[i] - y[after - 1] < 10:
+            continue
+        if expected is not None and b - expected > P["land_late"] * fps:
+            return None                              # that would be its second bounce
+        ends = np.array([b + n for n in (8, 12, 16)])
+        side = BN if fl.cam.ground(fl.px[i:i + 1], R_BALL)[0][0] < NET_X else BF
+        o = fl.score(np.full(3, b), ends, np.full(3, side), np.full(3, EN))
+        k = int(np.argmax(o[0]))
+        if o[0][k] < P["land_score"]:
+            continue
+        if abs(o[1][k][0] - NET_X) < P["land_net"]:
+            return None                              # dropped at the net
+        return b, dict(ta=side, p0=o[1][k], v0=o[3][k], s0=o[5][k])
+    return None
+
+
 def last_shot(fl, frame, side, next_frame):
     """Follow the ball after a rally's last hit: does it die in the net, or where does it come down?
     Returns (event_type, frame, x, y, sigma_xy) or None."""
@@ -844,10 +896,20 @@ def to_rows(rallies, fl):
             else:
                 row.update(event_type="net", table_x=NET_X, table_y=np.nan)
             ev.append(row)
+        nxt = rallies[rid][0]["fa"] if rid < len(rallies) else int(fl.f[-1]) + 100
+        if len(ev) > 1 and ev[-1]["event_type"] == "net" and ev[-2]["event_type"] == "hit":
+            land = seen_landing(fl, ev[-2]["frame"], nxt)
+            if land and (land[1]["ta"] == BN) == (ev[-2]["player_side"] == "far"):
+                ev.pop()                                     # it came down on the other side, so no net
         if ev and ev[-1]["event_type"] == "hit":
-            nxt = rallies[rid][0]["fa"] if rid < len(rallies) else int(fl.f[-1]) + 100
             r = last_shot(fl, ev[-1]["frame"], ev[-1]["player_side"], nxt)
-            if r is not None:
+            land = seen_landing(fl, ev[-1]["frame"], nxt, r[1] if r and r[0] == "bounce" else None)
+            if land and (land[1]["ta"] == BN) == (ev[-1]["player_side"] == "far"):
+                xy, sg = _bounce_spot(None, land[1], fl, land[0])
+                ev.append(dict(frame=land[0], event_type="bounce", player_side="", table_x=xy[0], table_y=xy[1],
+                               estimated=False, pos_source="measured", pos_offset_frames=0.0, shot_type="",
+                               sigma_x=sg[0], sigma_y=sg[1], in_bounds=_in_bounds(xy, sg)))
+            elif r is not None:
                 kind, fr, x, y, sg = r
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,
                                pos_source="fitted", pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
@@ -863,16 +925,37 @@ def chunks(f, gap):
     return np.split(np.arange(len(f)), cut)
 
 
-def _work(args):
-    cam, boxes, f, px, fps, pl, setups, cache, p = args
-    global CACHE
-    CACHE = cache
-    P.update(p)
-    fl = Flights(cam, boxes, fps, pl, setups)
-    times = candidate_times(f, px)
-    if len(times) < 2:
-        return []
-    return decode_chunk(fl, times)
+STRETCHES = []     # in a worker: every stretch of play, so a task only has to name one
+
+
+def _start_worker(stretches, settings):
+    STRETCHES[:] = stretches
+    P.update(settings)
+
+
+def _solve_task(task):
+    k, s = task
+    fl, times = STRETCHES[k]
+    return solve_batch(fl, times, s)
+
+
+def _decode_task(task):
+    k, S = task
+    return decode_chunk(*STRETCHES[k], S)
+
+
+def _decode_side_by_side(stretches, workers):
+    """The solving is shared out in small batches: one long rally would otherwise keep a single core busy for minutes."""
+    from concurrent.futures import ProcessPoolExecutor
+    tasks = []
+    for k, (fl, times) in enumerate(stretches):
+        ia, ib = time_pairs(times, fl.fps)
+        tasks += [(times[ib[s]] - times[ia[s]], k, s) for s in range(0, len(ia), BATCH)]
+    tasks.sort(reverse=True)                                                 # longest flights take longest
+    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(stretches, dict(P))) as ex:
+        solved = {(k, s): out for (_, k, s), out in zip(tasks, ex.map(_solve_task, [t[1:] for t in tasks]))}
+        parts = [[solved[key] for key in sorted(solved) if key[0] == k] for k in range(len(stretches))]
+        return list(ex.map(_decode_task, [(k, _joined(p) if p else None) for k, p in enumerate(parts)]))
 
 
 def find_events(ball, players, cam, fps, candidates, setups=None, workers=1):
@@ -883,18 +966,17 @@ def find_events(ball, players, cam, fps, candidates, setups=None, workers=1):
         return pd.DataFrame(columns=COLS)
     pl = players_by_side(players, cam, int(f.max()) + 200)
     boxes = candidate_boxes(candidates, f, px)
-    jobs = []
+    stretches = []
     for c in chunks(f, int(1.8 * fps)):
         if len(c) < 8:
             continue
         a, z = np.searchsorted(boxes[0], [f[c[0]] - 20, f[c[-1]] + 16])
-        jobs.append((cam, tuple(v[a:z] for v in boxes), f[c], px[c], fps, pl, setups, CACHE, dict(P)))
-    order = sorted(range(len(jobs)), key=lambda i: -len(jobs[i][1][0]))      # longest first
+        times = candidate_times(f[c], px[c])
+        if len(times) > 1:
+            stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups), times))
     if workers > 1:
-        from concurrent.futures import ProcessPoolExecutor
-        with ProcessPoolExecutor(workers) as ex:
-            res = dict(zip(order, ex.map(_work, [jobs[i] for i in order])))
+        found = _decode_side_by_side(stretches, workers)
     else:
-        res = {i: _work(jobs[i]) for i in order}
-    rallies = [r for i in range(len(jobs)) for r in res[i]]
+        found = [decode_chunk(fl, times) for fl, times in stretches]
+    rallies = [r for part in found for r in part]
     return to_rows(rallies, Flights(cam, boxes, fps, pl))
