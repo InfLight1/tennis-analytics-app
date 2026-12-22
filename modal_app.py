@@ -1240,7 +1240,7 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
 # chunked detection, and starts processing straight away if the court is
 # already marked. Everything after that is the normal pipeline.
 # ---------------------------------------------------------------------------
-BALL_MODEL_NAME, PLAYER_MODEL_NAME = "tennis_ball_best.pt", "yolov8n.pt"   # fixed server-side
+BALL_MODEL_NAME, PLAYER_MODEL_NAME = "tennis_ball_motion.pt", "yolov8n.pt"   # fixed server-side
 
 
 def _part_names(parts_dir: str) -> list:
