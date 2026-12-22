@@ -207,7 +207,7 @@ def _report_events(events, fps):
 
 
 def generate_report(events_csv, player_csv=None,
-                     json_path=REPORT_JSON_PATH, summary_path=REPORT_SUMMARY_PATH):
+                     json_path=REPORT_JSON_PATH, summary_path=REPORT_SUMMARY_PATH, outcomes=None):
     """
     Orchestration entry point -- mirrors match_stats.run_statistics()'s call
     shape so main.py can wire this in as a Step 8 the same way Step 7 calls
@@ -222,7 +222,7 @@ def generate_report(events_csv, player_csv=None,
     events, review = _report_events(pd.read_csv(events_csv), config.TRACKER_FRAME_RATE)
     stats_report = match_stats.generate_stats_report(events, player_csv=player_csv)
     stats_report["unassigned_hits"] = review
-    outcomes_report = rally_outcomes.generate_outcomes_report(events)
+    outcomes_report = rally_outcomes.generate_outcomes_report(events, outcomes)
     priority_df, priority_notes = prioritization.build_priority_table(stats_report, outcomes_report)
 
     known_players = []

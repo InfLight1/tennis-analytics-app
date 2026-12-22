@@ -121,6 +121,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
+        fields += [c for c in ("point",) if c in outcomes]
         attempts = outcomes[fields].astype(object).where(outcomes[fields].notna(), None)
         result["_review_basis"] = {
             "fps": float(fps), "attempts": attempts.to_dict("records"),
@@ -290,7 +291,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         players[p]["playstyle"] = _playstyle(stats)
 
     decided = len(points)
-    candidates = R[~R.reason.isin(["no_hit_detected", "between_points",
+    candidates = R[~R.reason.isin(["no_hit_detected", "between_points", "continued",
                                   "first_serve_fault", "serve_fault_unconfirmed"])]
     unresolved = candidates[~candidates.index.isin(points.index)]
     coverage = {

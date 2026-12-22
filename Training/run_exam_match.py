@@ -7,6 +7,7 @@ offline_full_report.py runs linker -> points -> report. Score with Code/score_te
 from point_labeler.py is done.
 
 Usage: python Training/run_exam_match.py <vid> [--weights best.pt] [--tag v1] [--motion] [--height 1080]
+  --camera  follow the camera and correct for a bumped or swaying phone (Code/camera_steady.py)
   --height  scale the video to this height first (one set resolution for every upload); default keeps it
 """
 import argparse, glob, json, os, subprocess, sys
@@ -33,6 +34,8 @@ def main():
     ap.add_argument("--tag", default="v1")
     ap.add_argument("--motion", action="store_true")
     ap.add_argument("--height", type=int)
+    ap.add_argument("--camera", action="store_true")
+    ap.add_argument("--marked-at", type=float, default=0.42, help="where in the video the court was marked (mark_court.py --pos)")
     a = ap.parse_args()
     if a.vid not in POINT_EXAM and a.vid not in SCOREBOARD:
         raise SystemExit(f"{a.vid} is not an exam match")
@@ -73,10 +76,18 @@ def main():
             cmd.append("--motion")
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
         subprocess.run(cmd, check=True, cwd=ROOT / "Code", env=env)
+    import camera_steady
+    marked_s = a.marked_at * camera_steady.probe(video)[1]
+    extra = ["--marked-at", str(marked_s)]
+    if a.camera:
+        path = out / "camera_path.json"
+        if not path.exists():
+            camera_steady.save_path(path, *camera_steady.camera_path(video, marked_s, hwaccel=True))
+        extra += ["--camera", str(path)]
     subprocess.run([PY, "-B", str(ROOT / "Code" / "offline_full_report.py"), "--cands", str(cands),
                     "--players", str(players), "--matrix", str(matrix), "--frame-height", str(h),
                     "--frame-width", str(w), "--match-type", "doubles" if a.vid in DOUBLES else "singles",
-                    "--out-dir", str(run), "--video", str(video), "--fps", str(fps)],
+                    "--out-dir", str(run), "--video", str(video), "--fps", str(fps), *extra],
                    check=True, cwd=ROOT / "Code", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
     print("done:", run)
 

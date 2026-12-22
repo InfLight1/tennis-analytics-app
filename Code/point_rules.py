@@ -1,0 +1,101 @@
+"""One winner per point.
+
+A point can be tracked as several pieces of play: a first-serve fault, the second serve, a rally the ball tracker
+lost for a moment. Serve formations and tennis rules put the pieces together, and the last piece decides the point.
+point_finder adds the columns used here to the events: formation (id, -1 = none seen), formation_side,
+formation_deuce and cut_before (the video was cut between this piece and the previous one).
+"""
+import pandas as pd
+
+import config
+
+OTHER = {"near": "far", "far": "near"}
+CHAIN_S = 7.0               # play that starts again this soon belongs to the same point
+SECOND_SERVE_S = 20.0       # a second serve comes this soon after the fault
+SHORT_S = 2.5               # a piece this short can be a missed serve
+RALLY_S = 4.0               # a piece longer than this was a real rally, not a fault
+SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the same spot means a second serve
+SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
+
+
+def _behind_baseline(hit):
+    x = hit["table_x"]
+    return x < SERVE_DEPTH_CM if hit["player_side"] == "near" else x > config.TABLE_W - SERVE_DEPTH_CM
+
+
+def group_pieces(events, out, fps):
+    """Rows of `out` (sorted by start) -> list of points: rows, the row with the deciding serve, its formation."""
+    hits = events[events.event_type == "hit"].sort_values("frame").groupby("rally_id").first()
+    info = events.groupby("rally_id").first()
+    points = []
+    for i, r in out.iterrows():
+        e = info.loc[r.rally_id]
+        fo = None if e.formation < 0 else (int(e.formation), e.formation_side, bool(e.formation_deuce))
+        cur = points[-1] if points else None
+        if cur is None:
+            points.append(dict(rows=[i], fo=fo, serve=i if fo else None))
+            continue
+        prev = out.loc[cur["rows"][-1]]
+        gap = float("inf") if e.cut_before else (r.start_frame - prev.end_frame) / fps
+        if _second_serve(prev, r, hits, cur["fo"], fo, fps):
+            cur["rows"].append(i)
+            cur["serve"], cur["fo"] = i, fo or cur["fo"]
+            continue
+        if fo is None:
+            if gap <= CHAIN_S:
+                cur["rows"].append(i)
+            else:
+                points.append(dict(rows=[i], fo=None, serve=None))
+            continue
+        again = not e.cut_before and cur["fo"] and fo[1:] == cur["fo"][1:]
+        if again and fo[0] == cur["fo"][0] and gap <= CHAIN_S:
+            cur["rows"].append(i)
+            continue
+        rally = cur["serve"] is not None and (prev.end_frame - out.start_frame[cur["serve"]]) / fps > RALLY_S
+        if again and not rally and gap <= SECOND_SERVE_S:
+            cur["rows"].append(i)
+            cur["serve"], cur["fo"] = i, fo
+        else:
+            points.append(dict(rows=[i], fo=fo, serve=i))
+    return points
+
+
+def _second_serve(a, b, hits, fo_a, fo_b, fps):
+    """Did b start with the same server serving again from the same spot, right after a short piece a?"""
+    if a.rally_id not in hits.index or b.rally_id not in hits.index:
+        return False
+    ha, hb = hits.loc[a.rally_id], hits.loc[b.rally_id]
+    if ha.player_side != hb.player_side or not (_behind_baseline(ha) and _behind_baseline(hb)):
+        return False
+    if a.end_frame - a.start_frame > SHORT_S * fps or b.start_frame - a.end_frame > SECOND_SERVE_S * fps:
+        return False
+    if fo_a and fo_b and fo_a[0] != fo_b[0]:
+        return fo_a[1:] == fo_b[1:]
+    return abs(ha.table_y - hb.table_y) < SAME_SPOT_CM
+
+
+def decide(events, out, fps=config.TRACKER_FRAME_RATE):
+    """Outcome rows with one award per point. Earlier pieces lose their winner: 'first_serve_fault' or 'continued'."""
+    out = out.sort_values("start_frame").reset_index(drop=True).copy()
+    out["point"] = -1
+    for k, p in enumerate(group_pieces(events, out, fps)):
+        rows, last = p["rows"], p["rows"][-1]
+        out.loc[rows, "point"] = k
+        for i in rows[:-1]:
+            out.loc[i, ["winner", "loser"]] = None
+            out.loc[i, "reason"] = "first_serve_fault" if p["serve"] is not None and i < p["serve"] else "continued"
+        r = out.loc[last]
+        server = p["fo"][1] if p["fo"] else r.server
+        if r.reason in ("first_serve_fault", "serve_fault_unconfirmed"):       # a lone miss and nothing followed
+            out.loc[last, ["winner", "loser", "reason"]] = [OTHER[r.server], r.server, "opponent_error"]
+            out.loc[last, "serve_fault"] = r.server == server      # a double fault, unless the other player hit it
+        elif r.reason in ("ambiguous", "between_points"):
+            h = events[(events.rally_id == r.rally_id) & (events.event_type == "hit")].sort_values("frame")
+            hitter = h.player_side.iloc[-1] if len(h) else None
+            stray = len(h) == 1 and p["fo"] is None       # one hit and nobody lined up to serve: a ball knocked back
+            if hitter in OTHER and not stray:             # the last shot was never seen landing or coming back: most of those were misses
+                out.loc[last, ["winner", "loser", "reason", "error_type"]] = [OTHER[hitter], hitter, "opponent_error", None]
+                out.loc[last, "serve_fault"] = len(h) == 1 and hitter == server       # nothing but a missed serve
+        if p["fo"]:
+            out.loc[last, "server"] = server
+    return out

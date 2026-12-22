@@ -89,7 +89,13 @@ def project(base, edits):
                        serve_fault=ending in ("first_fault", "double_fault"))
         rows.append(row)
     outcomes = pd.DataFrame(rows)
-    if rally_outcomes.TWO_SERVES:
+    if "point" in outcomes:
+        # Pieces of play were already put together into points: a reviewed winner replaces that point's own call.
+        settled = outcomes.point[(outcomes.manual != "") & outcomes.winner.notna()]
+        extra = outcomes.point.isin(settled) & (outcomes.manual == "") & outcomes.winner.notna()
+        outcomes.loc[extra, ["winner", "loser"]] = None
+        outcomes.loc[extra, "reason"] = "continued"
+    elif rally_outcomes.TWO_SERVES:
         # A no-point edit on the first fault must not leave a phantom
         # double fault standing. Explicit decisions always take precedence.
         outcomes = rally_outcomes.mark_first_serve_faults(outcomes, fps=basis["fps"])

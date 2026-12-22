@@ -214,6 +214,14 @@ def score_match(outcomes_df):
     return per_point_df, summary
 
 
+def in_player_terms(table, labels, cols):
+    """near/far -> player_1/player_2 in these columns. labels: {rally_id: {"near": player, "far": player}}."""
+    table = table.copy()
+    for c in cols:
+        table[c] = [labels.get(rid, {}).get(v, v) for rid, v in zip(table["rally_id"], table[c])]
+    return table
+
+
 def score_match_near_far(outcomes_df, end_swaps=None):
     """end_swaps: optional {rally_id: player_1_is_at_far_end} from
     player_appearance.rally_end_swaps (clothing colour). When given it

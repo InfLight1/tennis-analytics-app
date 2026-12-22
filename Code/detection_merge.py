@@ -21,13 +21,21 @@ def plan_chunks(total_frames, chunk_frames):
     return [(s, min(s + chunk_frames, total_frames)) for s in range(0, total_frames, chunk_frames)]
 
 
-def merge_and_link(chunk_results, total_frames, raw_csv_path, debug_dump_path=None, frame_w=None):
+def merge_and_link(chunk_results, total_frames, raw_csv_path, debug_dump_path=None, frame_w=None, frame_h=None, camera=None, fps=30):
     """chunk_results: iterable of (ball_candidates, player_rows) per chunk. frame_w: the video's width (the
-    linker's pixel settings scale to it; None = the 4K they were tuned on)."""
+    linker's pixel settings scale to it; None = the 4K they were tuned on). camera: (times, poses) from
+    camera_steady; everything is moved into the view the court was marked in before linking."""
     ball_candidates, player_rows = [], []
     for balls, players in chunk_results:
         ball_candidates.extend(balls)
         player_rows.extend(players)
+
+    if camera and frame_w and frame_h:
+        import pandas as pd
+        import camera_steady
+        ball_candidates, player_rows = (
+            camera_steady.steady(pd.DataFrame(rows), *camera, fps, frame_w, frame_h).to_dict("records") if rows else rows
+            for rows in (ball_candidates, player_rows))
 
     ball_rows = ball_linker.link_ball_detections(
         ball_candidates, total_frames, debug_dump_path=debug_dump_path,

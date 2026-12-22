@@ -24,28 +24,6 @@ import detection
 import motion_frames
 
 
-def read_frames(cap, width, k):
-    """(frame, what the ball model sees) per frame: the frame shrunk to `width`, and with k > 0 the motion
-    picture of frames n-k, n, n+k (at the ends the nearest frame stands in)."""
-    buf, nxt, n, ended = {}, 0, 0, False
-    while True:
-        while not ended and nxt <= n + k:
-            ok, fr = cap.read()
-            if not ok:
-                ended = True
-                break
-            if width:
-                fr = cv2.resize(fr, (width, int(round(fr.shape[0] * width / fr.shape[1]))), interpolation=cv2.INTER_AREA)
-            buf[nxt] = fr
-            nxt += 1
-        if n not in buf:
-            return
-        fr = buf[n]
-        yield fr, (motion_frames.motion_image(buf[max(0, n - k)], fr, buf[min(nxt - 1, n + k)]) if k else fr)
-        buf.pop(n - k, None)   # the next frame needs n + 1 - k onwards
-        n += 1
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("video")
@@ -88,7 +66,7 @@ def main():
         k *= vw / a.width
     else:
         a.width = None
-    frames = read_frames(cap, a.width, motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if a.motion else 0)
+    frames = motion_frames.read_frames(cap, a.width, motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if a.motion else 0)
     zoom_box = None
     if a.far_zoom_matrix:
         import numpy as np

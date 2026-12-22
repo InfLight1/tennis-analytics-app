@@ -324,6 +324,7 @@ def _job_paths(job_id: str) -> dict:
         "video_path": f"{d}/input/video.mp4",
         "matrix_path": f"{d}/perspective_matrix.npy",
         "birdeye_check_path": f"{d}/birdeye_check.jpg",
+        "camera_path": f"{d}/camera_path.json",   # how the phone moved after the court was marked (camera_steady.py)
         "raw_csv_path": f"{d}/raw_detection.csv",
         # NEW -- post-stitch ball candidate dump (every point considered,
         # with its depth-adjusted threshold and accept/reject decision),
@@ -628,6 +629,22 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
             "fps": round((end_frame - start_frame) / seconds, 2) if seconds else None}
 
 
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=8.0, timeout=3600)
+def camera_path_remote(job_id: str) -> int:
+    """Follow the background so a bumped or swaying phone doesn't break the court map. Runs beside detection."""
+    import sys
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import camera_steady
+
+    volume.reload()
+    p = _job_paths(job_id)
+    times, poses = camera_steady.camera_path(p["video_path"], 0.0)   # the court is marked on the first frame
+    camera_steady.save_path(p["camera_path"], times, poses)
+    volume.commit()
+    return sum(pose is None for pose in poses)
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=3600)  # 50-60 min videos: linker over the whole video
 def merge_detection_remote(job_id: str, n_chunks: int, total_frames: int) -> dict:
     import sys
@@ -649,11 +666,15 @@ def merge_detection_remote(job_id: str, n_chunks: int, total_frames: int) -> dic
     results = [(_records(f"{chunk_dir}/ball_{i:03d}.csv"), _records(f"{chunk_dir}/players_{i:03d}.csv"))
                for i in range(n_chunks)]
     import cv2
+    import camera_steady
     cap = cv2.VideoCapture(p["video_path"])
     frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)) or None   # linker pixel settings scale to it
+    frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) or None
+    fps = cap.get(cv2.CAP_PROP_FPS) or PIPELINE_FPS
     cap.release()
     n_rows = detection_merge.merge_and_link(
-        results, total_frames, p["raw_csv_path"], debug_dump_path=p["ball_candidates_debug_path"], frame_w=frame_w
+        results, total_frames, p["raw_csv_path"], debug_dump_path=p["ball_candidates_debug_path"], frame_w=frame_w, frame_h=frame_h,
+        camera=camera_steady.load_path(p["camera_path"]), fps=fps,
     )
     volume.commit()
     return {"raw_csv_path": p["raw_csv_path"], "rows": n_rows}
@@ -672,6 +693,7 @@ def _video_frame_count(video_path: str) -> int:
 def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name: str) -> dict:
     """Plan chunks -> run them in parallel GPU containers -> merge + link.
     Must run inside a Modal container that mounts the volume (orchestrator)."""
+    import glob
     import sys
     import time
     if "/root/Code" not in sys.path:
@@ -687,13 +709,24 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
     _write_status(job_id, message=f"Detecting ball/players: {len(chunks)} parallel chunks on {DETECTION_GPU}...")
 
     t0 = time.time()
+    # a rerun must not pick up an old camera path or boxes from an old, different split into chunks
+    for old in [p["camera_path"], *glob.glob(f"{p['job_dir']}/chunks/*.csv")]:
+        if os.path.exists(old):
+            os.remove(old)
+    volume.commit()
+    camera = camera_path_remote.spawn(job_id)
     stats = list(detect_chunk_remote.starmap(
         [(job_id, ball_model_name, player_model_name, s, e, i) for i, (s, e) in enumerate(chunks)]
     ))
     t_detect = time.time() - t0
+    try:
+        camera_lost = camera.get()
+    except Exception as e:   # the report still works, as long as the phone stayed still
+        print(f"[job {job_id}] camera path failed, assuming a still phone: {e}")
+        camera_lost = None
     merged = merge_detection_remote.remote(job_id, len(chunks), total)
     summary = {"frames": total, "chunks": len(chunks), "gpu": DETECTION_GPU,
-               "detect_wall_seconds": round(t_detect, 1),
+               "detect_wall_seconds": round(t_detect, 1), "camera_looks_lost": camera_lost,
                "slowest_chunk_seconds": max(s["seconds"] for s in stats),
                "mean_chunk_fps": round(sum(s["fps"] or 0 for s in stats) / len(stats), 2),
                "total_wall_seconds": round(time.time() - t0, 1), **merged}
@@ -742,7 +775,38 @@ def benchmark_gpus(job_id: str, frames: int = 450, start_frame: int = 1200,
               f"(+ cold start + frame skipping)")
 
 
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=3600,  # 50-60 min videos need more than 30 min headroom
+def _in_video_pixels(p: dict, match_df, fps, width, height):
+    """match_data.csv is in the marked view; go back to the video's own pixels to draw on it or look at shirts."""
+    import sys
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import camera_steady
+    camera = camera_steady.load_path(p["camera_path"])
+    if not (camera and fps and width and height):
+        return match_df
+    return camera_steady.steady(match_df, *camera, fps, width, height, undo=True)
+
+
+def _raw_boxes(p: dict):
+    """(ball boxes, player boxes) as the detection chunks saved them, or None for a report older than the chunks."""
+    import glob
+    import pandas as pd
+    tables = []
+    for kind in ("ball", "players"):
+        parts = []
+        for path in sorted(glob.glob(f"{p['job_dir']}/chunks/{kind}_*.csv")):
+            try:
+                parts.append(pd.read_csv(path))
+            except pd.errors.EmptyDataError:      # a chunk with nothing in it
+                pass
+        if not parts:
+            return None
+        tables.append(pd.concat(parts, ignore_index=True))
+    return tables
+
+
+# cpu=16: the 3D ball flights are fitted in parallel, one stretch of play per core
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600,  # 50-60 min videos need more than 30 min headroom
               # ANTHROPIC_API_KEY for insights.py; created with
               # `modal secret create anthropic ANTHROPIC_API_KEY=...`
               secrets=[modal.Secret.from_name("anthropic")])
@@ -787,6 +851,21 @@ def run_cpu_pipeline_remote(job_id: str):
         output_csv_path=p["match_csv_path"],
     )
 
+    # -- hits, bounces and serves from 3D ball flights ----------------------
+    # Doubles, old jobs and a court the camera can't be fitted to use the older 2D step below.
+    events_3d = None
+    if config.MATCH_TYPE == "singles" and video_fps:
+        try:
+            import camera_steady
+            import numpy as np
+            import point_finder
+            boxes = _raw_boxes(p)
+            if boxes:
+                events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
+                                             camera_steady.load_path(p["camera_path"]), workers=16)
+        except Exception as e:
+            print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
+
     # -- analysis: rally segmentation + hit/bounce event detection ---------
     sound = None
     try:
@@ -797,8 +876,11 @@ def run_cpu_pipeline_remote(job_id: str):
         sound = sound_hits.video_sound_frames(p["video_path"], video_fps or config.TRACKER_FRAME_RATE)
     except Exception as e:   # no audio or unreadable: the point rules run without the sound check
         print(f"[job {job_id}] sound check skipped: {e}")
-    analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound,
-                          frame_height=real_height)
+    if events_3d is not None:
+        events_3d.to_csv(p["events_csv_path"], index=False)
+    else:
+        analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound,
+                              frame_height=real_height)
 
     # -- shot_type: serve/volley/groundstroke classification ----------------
     # Bounce-primary as of the 2026-09-23 fix -- see module docstring for
@@ -811,18 +893,23 @@ def run_cpu_pipeline_remote(job_id: str):
 
     # -- player_identity Pass 1: raw track_id -> near/far per rally ---------
     match_data_df = pd.read_csv(p["match_csv_path"])
-    labels, qa_df = player_identity.compute_rally_near_far_labels(match_data_df, classified_df)
-    n_total, n_resolved = len(qa_df), len(labels)
+    video_pixels_df = _in_video_pixels(p, match_data_df, video_fps, video_w, video_h)
+    if events_3d is not None:            # these already say near/far
+        resolved_events_df = classified_df
+        n_total = n_resolved = classified_df["rally_id"].nunique()
+    else:
+        labels, qa_df = player_identity.compute_rally_near_far_labels(match_data_df, classified_df)
+        n_total, n_resolved = len(qa_df), len(labels)
+        resolved_events_df = player_identity.relabel_events_to_near_far(classified_df, labels)
     print(f"[job {job_id}] Pass 1: resolved near/far for {n_resolved}/{n_total} rallies")
 
-    resolved_events_df = player_identity.relabel_events_to_near_far(classified_df, labels)
     resolved_events_df.to_csv(p["resolved_events_csv_path"], index=False)
 
     # -- scoring Pass 2: near/far -> match-stable player_1/player_2 ---------
     outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE)
     # who is at which end, by clothing colour (falls back to game counting)
     try:
-        end_swaps = mods["player_appearance"].rally_end_swaps(p["video_path"], match_data_df, resolved_events_df)
+        end_swaps = mods["player_appearance"].rally_end_swaps(p["video_path"], video_pixels_df, resolved_events_df)
     except Exception as e:
         print(f"[job {job_id}] appearance check failed, using game-count end swaps: {e}")
         end_swaps = None
@@ -833,11 +920,7 @@ def run_cpu_pipeline_remote(job_id: str):
         int(row.rally_id): {"near": row.near_player, "far": row.far_player}
         for row in per_point_df.itertuples()
     }
-    stable_events_df = resolved_events_df.copy()
-    stable_events_df["player_side"] = [
-        rally_stable_labels.get(rid, {}).get(val, val)
-        for rid, val in zip(stable_events_df["rally_id"], stable_events_df["player_side"])
-    ]
+    stable_events_df = scoring.in_player_terms(resolved_events_df, rally_stable_labels, ["player_side"])
     stable_events_df.to_csv(p["stable_events_csv_path"], index=False)
 
     # -- report: match_stats -> prioritization -> report on STABLE data ----
@@ -848,6 +931,7 @@ def run_cpu_pipeline_remote(job_id: str):
         player_csv=None,
         json_path=p["report_json_path"],
         summary_path=p["report_summary_path"],
+        outcomes=scoring.in_player_terms(outcomes_df, rally_stable_labels, ["server", "winner", "loser"]),
     )
 
     # Fold shot_type in -- not part of report.generate_report()'s own output,
@@ -874,7 +958,7 @@ def run_cpu_pipeline_remote(job_id: str):
     if video_fps and video_w and video_h:
         import watch_data
         with open(p["ball_json_path"], "w") as f:
-            json.dump(watch_data.ball_track(match_data_df, video_w, video_h, video_fps), f, separators=(",", ":"))
+            json.dump(watch_data.ball_track(video_pixels_df, video_w, video_h, video_fps), f, separators=(",", ":"))
     profile = mods["player_profile"].build_profiles(resolved_events_df, match_data_df, names, end_swaps,
                                                     fps=video_fps)
     profile.setdefault("match", {})["type"] = config.MATCH_TYPE   # doubles: each "player" is a team
@@ -1027,32 +1111,42 @@ PIPELINE_FPS = 30
 PIPELINE_FPS_MARGIN = 10      # 25-40 fps videos run as they are
 
 
-def to_pipeline_fps_args(src: str, dst: str) -> list:
+def to_pipeline_fps_args(src: str, dst: str, copy_every: int | None = None) -> list:
+    """copy_every: the video repeats a picture this often (frame_copies.py), so drop those instead."""
     return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?",
-            "-vf", f"fps={PIPELINE_FPS}", "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
+            "-vf", f"decimate=cycle={copy_every}" if copy_every else f"fps={PIPELINE_FPS}", "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
             "-c:a", "copy", "-movflags", "+faststart", dst]
 
 
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600)
 def to_pipeline_fps_remote(job_id: str):
     import subprocess
+    import sys
     import time
     import cv2
     volume.reload()
     path = _job_paths(job_id)["video_path"]
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
+    seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps else 0
     cap.release()
+    copy_every = None
     if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN:
-        return fps
+        if "/root/Code" not in sys.path:
+            sys.path.insert(0, "/root/Code")
+        import frame_copies
+        copy_every = frame_copies.copy_spacing(path, seconds)
+        if not copy_every:
+            return fps
     started, tmp = time.time(), f"{path}.30fps.mp4"
-    r = subprocess.run(to_pipeline_fps_args(path, tmp), capture_output=True, text=True)
+    r = subprocess.run(to_pipeline_fps_args(path, tmp, copy_every), capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(tmp):
         raise RuntimeError(f"couldn't convert the {fps:.0f} fps video to {PIPELINE_FPS} fps: {r.stderr.strip()[-300:]}")
     os.replace(tmp, path)
     volume.commit()
-    print(f"[job {job_id}] {fps:.0f} fps video rewritten at {PIPELINE_FPS} fps in {time.time() - started:.0f} s")
-    return PIPELINE_FPS
+    new_fps = fps * (copy_every - 1) / copy_every if copy_every else PIPELINE_FPS
+    print(f"[job {job_id}] {fps:.0f} fps video rewritten at {new_fps:.0f} fps in {time.time() - started:.0f} s")
+    return new_fps
 
 
 def _dispatches():
@@ -2540,7 +2634,8 @@ def web_app():
             cap.release()
             if not (fps and w and h):
                 return JSONResponse({"error": "not found"}, status_code=404)
-            track = watch_data.ball_track(pd.read_csv(p["match_csv_path"], usecols=["frame", "type", "pixel_x", "pixel_y", "x1", "x2"]), w, h, fps)
+            seen = pd.read_csv(p["match_csv_path"], usecols=["frame", "type", "pixel_x", "pixel_y", "x1", "y1", "x2", "y2"])
+            track = watch_data.ball_track(_in_video_pixels(p, seen, fps, w, h), w, h, fps)
             with open(p["ball_json_path"], "w") as f:
                 json.dump(track, f, separators=(",", ":"))
             volume.commit()

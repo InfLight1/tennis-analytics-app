@@ -15,6 +15,7 @@ import argparse
 import importlib
 import os
 
+import numpy as np
 import pandas as pd
 
 import config
@@ -34,6 +35,9 @@ def main():
     ap.add_argument("--video", help="video file: tell players apart by clothing colour")
     ap.add_argument("--names", help="player names: near end at the start, then far (comma-separated)")
     ap.add_argument("--fps", type=float, help="video frame rate: adds video times for each pattern")
+    ap.add_argument("--camera", help="camera path (camera_steady.save_path): corrects for a bumped or swaying phone")
+    ap.add_argument("--marked-at", type=float, default=0.0, help="second of --video the court was marked on")
+    ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument("--sound-video", help="video whose audio checks the guessed hits (sound_hits.py)")
     a = ap.parse_args()
 
@@ -50,32 +54,47 @@ def main():
 
     cands = pd.read_csv(a.cands)
     players = pd.read_csv(a.players)
+    frame_w = a.frame_width or round(a.frame_height * 16 / 9)
+    fps = a.fps or config.TRACKER_FRAME_RATE
+    camera = None
+    if a.camera:
+        import camera_steady
+        camera = camera_steady.load_path(a.camera)
     total = int(max(cands["frame"].max(), players["frame"].max())) + 1
     detection_merge.merge_and_link([(cands.to_dict("records"), players.to_dict("records"))], total, P["raw"],
-                                   frame_w=a.frame_width or round(a.frame_height * 16 / 9))
+                                   frame_w=frame_w, frame_h=a.frame_height, camera=camera, fps=fps)
     transform.interpolate_and_transform(P["raw"], a.matrix, P["match"])
     sound = None
     if a.sound_video:
         import sound_hits
         sound = sound_hits.video_sound_frames(a.sound_video, a.fps or config.TRACKER_FRAME_RATE)
-    analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound, frame_height=a.frame_height)
-
-    classified = shot_type.classify_shot_types(pd.read_csv(P["events"]))
-    labels, qa = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
-    resolved = player_identity.relabel_events_to_near_far(classified, labels)
+    events = None
+    if a.video and a.match_type == "singles":
+        import point_finder
+        events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers)
+    if events is not None:
+        events.to_csv(P["events"], index=False)
+        classified = resolved = shot_type.classify_shot_types(events)
+    else:                                # no usable camera: the older 2D step
+        analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound, frame_height=a.frame_height)
+        classified = shot_type.classify_shot_types(pd.read_csv(P["events"]))
+        labels, _ = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
+        resolved = player_identity.relabel_events_to_near_far(classified, labels)
     resolved.to_csv(P["resolved"], index=False)
     outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE)
     swaps = None
     if a.video:
         import player_appearance
-        swaps = player_appearance.rally_end_swaps(a.video, pd.read_csv(P["match"]), resolved)
+        seen = pd.read_csv(P["match"])
+        if camera:                       # shirts are cut out of the video itself
+            seen = camera_steady.steady(seen, *camera, fps, frame_w, a.frame_height, undo=True)
+        swaps = player_appearance.rally_end_swaps(a.video, seen, resolved)
     per_point, summary = scoring.score_match_near_far(outcomes, swaps)
     stable_labels = {int(r.rally_id): {"near": r.near_player, "far": r.far_player} for r in per_point.itertuples()}
-    stable = resolved.copy()
-    stable["player_side"] = [stable_labels.get(rid, {}).get(v, v)
-                             for rid, v in zip(stable["rally_id"], stable["player_side"])]
+    stable = scoring.in_player_terms(resolved, stable_labels, ["player_side"])
     stable.to_csv(P["stable"], index=False)
-    report.generate_report(P["stable"], player_csv=None, json_path=P["rj"], summary_path=P["rt"])
+    report.generate_report(P["stable"], player_csv=None, json_path=P["rj"], summary_path=P["rt"],
+                           outcomes=scoring.in_player_terms(outcomes, stable_labels, ["server", "winner", "loser"]))
     import json, player_profile
     names = dict(zip(player_profile.PLAYERS, [n.strip() for n in a.names.split(",")])) if a.names else {}
     profile = player_profile.build_profiles(resolved, pd.read_csv(P["match"]), names, swaps, fps=a.fps)
@@ -83,7 +102,7 @@ def main():
         json.dump(profile, f, indent=2, default=str, allow_nan=False)
 
     print("\n=== PIPELINE HEALTH ===")
-    print(f"identity resolved: {len(labels)}/{len(qa)} rallies")
+    print(f"events from:       {'3D ball flights' if events is not None else 'the older 2D step'}")
     print(f"rally outcomes:    {outcomes['reason'].value_counts().to_dict()}")
     print(f"points scored:     {summary.get('rallies_scored')}/{summary.get('total_rallies')}")
     print(f"shot types:        {shot_type.shot_type_summary(classified)['counts']}")

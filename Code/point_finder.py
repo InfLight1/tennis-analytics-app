@@ -1,0 +1,107 @@
+"""Raw detections -> hits, bounces and serves with the right player on each, for the whole match.
+
+camera in 3D (court_camera) + serve formations (serve_formation) + 3D ball flights (ball_flight).
+Returns None when the camera can't be worked out well enough; the caller then uses the older 2D step (analysis.py).
+"""
+import numpy as np
+import pandas as pd
+
+import ball_flight
+import ball_linker
+import camera_steady
+import config
+import court_camera
+import serve_formation
+
+WIDTH = 3840                 # pixel settings are for 4K; smaller videos are scaled up to it
+MIN_COVERAGE = 0.6           # share of the court lines and net the camera must explain
+FORMATION_BEFORE, FORMATION_AFTER = 20, 75       # frames around a formation in which its serve is hit
+CUT_SLACK = 10
+
+BALL_XY = ["pixel_x", "pixel_y", "x1", "y1", "x2", "y2"]
+
+
+def fit_camera(image_to_court, image, players=None):
+    """The 3D camera behind the marked view, from the court matrix sharpened on the picture. In 4K pixels."""
+    h, w = image.shape[:2]
+    s = WIDTH / w
+    size = (WIDTH, round(h * s))
+    if s != 1:
+        import cv2
+        image = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
+    to_court = np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0])
+    H = np.diag([1920 / WIDTH, 1920 / WIDTH, 1.0]) @ np.linalg.inv(to_court)
+    mask = [] if players is None else (players[["x1", "y1", "x2", "y2"]].to_numpy(float) * s).tolist()
+    return court_camera.calibrate(H / H[2, 2], size, image, mask)
+
+
+def _scaled(df, cols, s):
+    df = df.copy()
+    cols = [c for c in cols if c in df]
+    df[cols] = df[cols].astype(float) * s
+    return df
+
+
+def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1):
+    """balls: every ball box; players: every player box (both in the marked view, `width` pixels wide).
+    camera: from fit_camera. -> rally_events_resolved rows."""
+    s = WIDTH / width
+    balls, players = _scaled(balls, BALL_XY, s), _scaled(players, ["x1", "y1", "x2", "y2"], s)
+    balls = balls[ball_flight.over_our_court(camera, balls[["pixel_x", "pixel_y"]].to_numpy(float),
+                                             ball_flight.ball_size(balls))].reset_index(drop=True)
+    if not len(balls) or not len(players):
+        return None
+    total = int(max(balls.frame.max(), players.frame.max())) + 1
+    linked = pd.DataFrame(ball_linker.link_ball_detections(balls.to_dict("records"), total, frame_w=WIDTH))
+    linked["type"] = "ball"
+
+    tr = serve_formation.tracks(players, np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0]))
+    lineups = serve_formation.formations(tr, fps)
+    setups = [(f["start"], f["end"], f["side"]) for f in lineups]
+    events = ball_flight.find_events(linked, players, camera, fps, balls, setups, workers)
+    if not len(events):
+        return None
+    return add_formations(events, lineups, serve_formation.cuts(tr))
+
+
+def _picture(video, seconds):
+    import cv2
+    cap = cv2.VideoCapture(str(video))
+    if seconds:
+        cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
+    ok, image = cap.read()
+    cap.release()
+    return image if ok else None
+
+
+def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1):
+    """The whole step for one video. balls, players: raw boxes in the video's own pixels; path: camera_steady path;
+    marked_at: the second of the video the court was marked on. -> events, or None when the older step should be used."""
+    image = _picture(video, marked_at)
+    if image is None or not len(balls) or not len(players):
+        return None
+    height, width = image.shape[:2]
+    if path:
+        balls, players = (camera_steady.steady(d, *path, fps, width, height) for d in (balls, players))
+    in_picture = players[(players.frame - marked_at * fps).abs() <= 1]
+    camera = fit_camera(image_to_court, image, in_picture)
+    print(f"camera explains {camera.coverage:.0%} of the court lines and net: {camera.describe()}")
+    if camera.coverage < MIN_COVERAGE:
+        return None
+    return find_events(balls, players, image_to_court, width, camera, fps, workers)
+
+
+def add_formations(events, lineups, cuts):
+    """Which serve formation each rally followed, and whether the video was cut just before it (see point_rules)."""
+    rows, prev_end = [], None
+    for rid, g in events.groupby("rally_id", sort=True):
+        hits = g.frame[g.event_type == "hit"]
+        start = int(hits.min() if len(hits) else g.frame.min())
+        fits = [i for i, f in enumerate(lineups) if f["start"] - FORMATION_BEFORE <= start <= f["end"] + FORMATION_AFTER]
+        f = lineups[max(fits, key=lambda i: lineups[i]["start"])] if fits else None
+        rows.append(dict(rally_id=rid, formation=max(fits, key=lambda i: lineups[i]["start"]) if fits else -1,
+                         formation_side=f["side"] if f else "", formation_deuce=bool(f and f["deuce"]),
+                         cut_before=prev_end is not None and any(prev_end - CUT_SLACK < c <= start + CUT_SLACK for c in cuts)))
+        prev_end = int(g.frame.max())
+    return events.merge(pd.DataFrame(rows, columns=["rally_id", "formation", "formation_side", "formation_deuce", "cut_before"]),
+                        on="rally_id")

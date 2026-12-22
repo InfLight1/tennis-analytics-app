@@ -52,6 +52,20 @@ def sides(truth, near0):
     return out
 
 
+def servers(truth):
+    """Row serving each point, from the tennis rule: it alternates every game (in a tiebreak after one point, then
+    every two). Only the first server is read off the board, whose dot can stick (mAZ0_2fYReU_s3)."""
+    first, out = int(truth.server_row.dropna().iloc[0]), []
+    for r in truth.itertuples():
+        a = ast.literal_eval(r.score_before)
+        games = sum(int(v) for v in a[0]) + sum(int(v) for v in a[2])
+        points = [a[1], a[3]]
+        tiebreak = a[0][-1] == a[2][-1] == "6" or set(points) - {"0", "15", "30", "40", "A"}
+        played = sum(int(v) for v in points) if tiebreak else 0
+        out.append(first ^ (games % 2) ^ ((played + 1) // 2 % 2))
+    return out
+
+
 def _why(ev, rally):
     """Short reason the app left a point undecided: its reason plus how the rally's events end."""
     g = ev[ev.rally_id == rally.rally_id].sort_values("frame")
@@ -62,7 +76,7 @@ def _why(ev, rally):
 
 
 def _match(truth, out, ev, near0):
-    near = sides(truth, near0)
+    near, serving = sides(truth, near0), servers(truth)
     rows, prev = [], -1
     for i, p in enumerate(truth.itertuples()):
         if pd.isna(p.winner_row):          # unexplained jump (cut video): no point to score, but keep its ends
@@ -73,7 +87,7 @@ def _match(truth, out, ev, near0):
         called = inside[inside.called]
         call = called.iloc[-1] if len(called) else None
         rows.append({"point": p.point, "time_s": p.time_s, "truth": side(int(p.winner_row)),
-                     "server": side(int(p.server_row)) if pd.notna(p.server_row) else None,
+                     "server": side(serving[i]),
                      "rallies": len(inside), "called": call is not None,
                      "app": None if call is None else call.winner,
                      "app_server": None if not len(inside) else inside.iloc[-1].server,

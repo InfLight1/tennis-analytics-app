@@ -1,0 +1,42 @@
+import unittest
+
+import numpy as np
+
+import motion_frames
+
+
+class Video:
+    """Ten 4x4 pictures, each filled with its own number."""
+
+    def __init__(self, at=0):
+        self.at = at
+
+    def read(self):
+        if self.at >= 10:
+            return False, None
+        self.at += 1
+        return True, np.full((4, 4, 3), self.at - 1, np.uint8)
+
+
+def moments(frames):
+    return [tuple(int(v) for v in seen[0, 0]) for _, seen in frames]
+
+
+class MotionFrames(unittest.TestCase):
+    def test_before_now_after(self):
+        seen = moments(motion_frames.read_frames(Video(), None, 1))
+        self.assertEqual(seen[0], (0, 0, 1))
+        self.assertEqual(seen[4], (3, 4, 5))
+        self.assertEqual(seen[9], (8, 9, 9))
+
+    def test_a_chunk_that_starts_one_frame_early_matches_the_whole_video(self):
+        whole = moments(motion_frames.read_frames(Video(), None, 1))
+        self.assertEqual(moments(motion_frames.read_frames(Video(4), None, 1))[1:], whole[5:])
+
+    def test_only_motion_weights_read_motion(self):
+        self.assertTrue(motion_frames.reads_motion("/data/models/tennis_ball_motion.pt"))
+        self.assertFalse(motion_frames.reads_motion("/data/models/tennis_ball_best.pt"))
+
+
+if __name__ == "__main__":
+    unittest.main()

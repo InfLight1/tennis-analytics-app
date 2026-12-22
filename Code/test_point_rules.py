@@ -1,0 +1,82 @@
+import unittest
+
+import pandas as pd
+
+import rally_outcomes
+
+
+def rally(rid, start, events, formation=-1, side="near", deuce=True, cut=False):
+    """events: (kind, side, x, y, in) 30 frames apart."""
+    return [dict(rally_id=rid, has_hit=True, event_type=k, frame=start + 30 * i, player_side=s, table_x=x, table_y=y,
+                 in_bounds=ok, estimated=False, pos_source="measured", formation=formation,
+                 formation_side=side if formation >= 0 else "", formation_deuce=deuce, cut_before=cut)
+            for i, (k, s, x, y, ok) in enumerate(events)]
+
+
+SERVE = ("hit", "near", 0.0, 550.0, None)
+SERVE_AD = ("hit", "near", 0.0, 300.0, None)
+SERVE_IN = ("bounce", "", 1600.0, 200.0, True)
+SERVE_LONG = ("bounce", "", 2200.0, 200.0, False)
+RETURN = ("hit", "far", 2400.0, 200.0, None)
+RETURN_OUT = ("bounce", "", -200.0, 400.0, False)
+RETURN_IN = ("bounce", "", 200.0, 400.0, True)
+
+
+def decide(*rallies):
+    out = rally_outcomes.rally_outcomes(pd.DataFrame(sum(rallies, [])), fps=30)
+    return out.assign(winner=out.winner.astype(object).where(out.winner.notna(), None))
+
+
+class PointRules(unittest.TestCase):
+    def test_fault_then_second_serve_is_one_point(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_LONG], 0), rally(2, 400, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 1))
+        self.assertEqual(out.reason[0], "first_serve_fault")
+        self.assertEqual(out.winner.tolist()[1], "near")
+        self.assertEqual(out.winner.notna().sum(), 1)
+
+    def test_two_faults_lose_the_point(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_LONG], 0), rally(2, 400, [SERVE, SERVE_LONG], 1),
+                     rally(3, 1300, [SERVE_AD, SERVE_IN], 2, deuce=False))
+        self.assertEqual(out.winner.tolist(), [None, "far", "near"])
+        self.assertTrue(out.serve_fault[1])
+
+    def test_new_side_is_a_new_point(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN], 0), rally(2, 500, [SERVE_AD, SERVE_IN], 1, deuce=False))
+        self.assertEqual(out.winner.tolist(), ["near", "near"])
+        self.assertEqual(out.point.tolist(), [0, 1])
+
+    def test_lost_ball_in_one_rally_gives_one_winner(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
+                     rally(2, 280, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT]))
+        self.assertEqual(out.reason[0], "continued")
+        self.assertEqual(out.winner.tolist(), [None, "near"])
+
+    def test_cut_starts_a_new_point(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
+                     rally(2, 280, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT], cut=True))
+        self.assertEqual(out.winner.tolist(), ["far", "near"])
+
+    def test_last_shot_never_seen_landing_is_a_miss(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN], 0))
+        self.assertEqual((out.winner[0], out.reason[0]), ("near", "opponent_error"))
+        self.assertFalse(out.serve_fault[0])
+
+    def test_a_ball_knocked_back_between_points_scores_nothing(self):
+        stray = ("hit", "far", 2400.0, 200.0, None)
+        self.assertEqual(decide(rally(1, 100, [stray])).winner.tolist(), [None])
+
+    def test_a_missed_return_is_not_a_double_fault(self):
+        out = decide(rally(1, 100, [("hit", "far", 2400.0, 200.0, None)], formation=0, side="near"))
+        self.assertEqual((out.winner[0], out.server[0], bool(out.serve_fault[0])), ("near", "near", False))
+
+    def test_formation_names_the_server(self):
+        out = decide(rally(1, 100, [RETURN, RETURN_OUT], 0, side="near"))
+        self.assertEqual(out.server[0], "near")
+
+    def test_events_without_formations_keep_the_old_rules(self):
+        ev = pd.DataFrame(rally(1, 100, [SERVE, SERVE_IN])).drop(columns=["formation", "formation_side", "formation_deuce", "cut_before"])
+        self.assertNotIn("point", rally_outcomes.rally_outcomes(ev, fps=30))
+
+
+if __name__ == "__main__":
+    unittest.main()

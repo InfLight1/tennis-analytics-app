@@ -147,6 +147,7 @@ from ultralytics import YOLO
 
 import ball_linker
 import config
+import motion_frames
 
 import warnings
 # supervision 0.29 flags sv.ByteTrack as deprecated (removal in 0.30/0.31); the
@@ -315,18 +316,26 @@ def detect_chunk(
 
     cap = cv2.VideoCapture(str(video_path))
     frame_w, frame_h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    ball_imgsz = config.ball_inference_imgsz(frame_w)
+    motion = motion_frames.reads_motion(ball_model_path)
+    step = motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if motion else 0
+    width = config.BALL_MOTION_WIDTH if motion and frame_w > config.BALL_MOTION_WIDTH else None
+    scale = frame_w / width if width else 1.0          # found boxes go back to the video's own pixels
+    ball_imgsz = config.ball_inference_imgsz(width or frame_w)
     precision = fp16_kwargs(half)
-    zoom_box = far_court_box(matrix, frame_w, frame_h) if config.BALL_FAR_ZOOM and matrix is not None else None
-    cap = _open_at_frame(video_path, cap, start_frame)
+    zoom_box = far_court_box(matrix, frame_w, frame_h) if config.BALL_FAR_ZOOM and matrix is not None and not motion else None
+    first = max(0, start_frame - step)                 # the first motion picture needs the frame before it
+    cap = _open_at_frame(video_path, cap, first)
+    frames = motion_frames.read_frames(cap, width, step)
+    for _ in range(start_frame - first):
+        next(frames, None)
 
     ball_candidates, player_rows = [], []
     frame_num = start_frame
     while frame_num < end_frame:
-        ok, frame = cap.read()
-        if not ok:
+        frame, ball_view = next(frames, (None, None))
+        if frame is None:
             break
-        r = ball_model(frame, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
+        r = ball_model(ball_view, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
                        verbose=False, **precision)[0]
         found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
         if zoom_box:
@@ -334,7 +343,8 @@ def detect_chunk(
                 found = [(b, c) for b, c in found if not in_box((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, zoom_box)]
             found += far_zoom_boxes(far_model or ball_model, frame, zoom_box, [b for b, _ in found],
                                     config.BALL_LINK_CONF_MIN, precision)
-        for (x1, y1, x2, y2), conf in found:
+        for box, conf in found:
+            x1, y1, x2, y2 = (v * scale for v in box)
             ball_candidates.append({
                 "frame": frame_num, "track_id": -1,
                 "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
@@ -344,7 +354,7 @@ def detect_chunk(
         pr = player_model(frame, classes=[0], conf=config.PLAYER_CONF_THRESHOLD,
                           imgsz=config.INFERENCE_IMGSZ, verbose=False)[0]
         det = player_tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
-        for i, (x1, y1, x2, y2) in enumerate(det.xyxy.tolist()):
+        for i, (x1, y1, x2, y2) in enumerate((det.xyxy * scale).tolist()):
             tid = int(det.tracker_id[i]) + player_track_id_offset if det.tracker_id is not None else -1
             player_rows.append({
                 "frame": frame_num, "type": "player", "track_id": tid,

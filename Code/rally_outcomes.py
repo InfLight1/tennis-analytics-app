@@ -7,6 +7,7 @@ import pandas as pd
 import numpy as np
 
 import config
+import point_rules
 
 NET_X = config.NET_POSITION_OFFSET
 COURT_W = config.TABLE_W
@@ -322,6 +323,8 @@ def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE):
         out = mark_first_serve_faults(out, fps)
     if DROP_BETWEEN_POINT_FEEDS and len(out):
         out = drop_between_point_feeds(out)
+    if "formation" in events_df and len(out):
+        out = point_rules.decide(events_df, out, fps)
     return out
 
 
@@ -457,9 +460,11 @@ def per_shot_outcomes(events_df):
     return pd.DataFrame(rows, columns=["rally_id", "player_side", "hit_table_x", "hit_table_y", "in_bounds"])
 
 
-def generate_outcomes_report(events_csv):
+def generate_outcomes_report(events_csv, outcomes_df=None):
+    """outcomes_df: the point results already worked out, in the same names as the events (else worked out here)."""
     events_df = events_csv if isinstance(events_csv, pd.DataFrame) else pd.read_csv(events_csv)
-    outcomes_df = rally_outcomes(events_df)
+    if outcomes_df is None:
+        outcomes_df = rally_outcomes(events_df)
 
     real_rallies = outcomes_df[outcomes_df["reason"] != "no_hit_detected"]
 
@@ -517,7 +522,7 @@ def serve_attempts(outcomes_df, fps=config.TRACKER_FRAME_RATE):
     rows, prev = [], None
     confirmed = set()
     for r in o.itertuples():
-        if r.reason in ("between_points", "no_hit_detected"):
+        if r.reason in ("between_points", "no_hit_detected", "continued"):
             continue
         if r.server not in OTHER_SIDE:
             prev = None

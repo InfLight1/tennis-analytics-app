@@ -148,6 +148,7 @@ DETECTION_CHUNK_SEEK = True   # chunked detection seeks to its start frame (veri
 BALL_TRAIN_FRAME_WIDTH = 1920
 BALL_TRAIN_IMGSZ = 1280
 BALL_NATIVE_MAX_WIDTH = 1920
+BALL_MOTION_WIDTH = 1920             # the motion model (motion_frames.py) sees every video at this width
 
 
 def ball_inference_imgsz(frame_width):
