@@ -854,9 +854,9 @@ def run_cpu_pipeline_remote(job_id: str):
     )
 
     # -- hits, bounces and serves from 3D ball flights ----------------------
-    # Doubles, old jobs and a court the camera can't be fitted to use the older 2D step below.
+    # Old jobs and a court the camera can't be fitted to use the older 2D step below.
     events_3d = None
-    if config.MATCH_TYPE == "singles" and video_fps:
+    if video_fps:
         try:
             import camera_steady
             import numpy as np
@@ -864,7 +864,8 @@ def run_cpu_pipeline_remote(job_id: str):
             boxes = _raw_boxes(p)
             if boxes:
                 events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
-                                             camera_steady.load_path(p["camera_path"]), workers=32)   # cpu=16 is 32 threads
+                                             camera_steady.load_path(p["camera_path"]), workers=32,   # cpu=16 is 32 threads
+                                             doubles=config.MATCH_TYPE == "doubles")
         except Exception as e:
             print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
 

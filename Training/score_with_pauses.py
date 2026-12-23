@@ -52,12 +52,16 @@ def spikes(change, ratio, floor):
     return out
 
 
-def find_cuts(change, players, court):
-    """A strong picture spike, or a weak one where the players jump too."""
-    jumps = serve_formation.cuts(serve_formation.tracks(players, court))
-    weak = [c for c in spikes(change, 1.4, 4.0) if any(abs(c - j) <= 4 for j in jumps)]
+def find_cuts(change, players, court, doubles=False):
+    """A strong picture spike, or a weak one where the players jump too. Doubles: spikes only, no single player to follow."""
+    if doubles:
+        found = spikes(change, 2.0, 5.0)
+    else:
+        jumps = serve_formation.cuts(serve_formation.tracks(players, court))
+        weak = [c for c in spikes(change, 1.4, 4.0) if any(abs(c - j) <= 4 for j in jumps)]
+        found = {*spikes(change, 2.5, 6.0), *weak}
     cuts = []
-    for c in sorted({*spikes(change, 2.5, 6.0), *weak}):
+    for c in sorted(found):
         if not cuts or c - cuts[-1] > 20:
             cuts.append(c)
     return np.array(cuts, int)
@@ -69,6 +73,8 @@ def main():
     ap.add_argument("run", type=Path)
     ap.add_argument("--marked-at", type=float, default=0.42, help="the same value as in run_exam_match.py")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--doubles", action="store_true")
+    ap.add_argument("--after-point", type=int, default=0, help="score only the points after this one (a held-back part)")
     a = ap.parse_args()
     folder = a.run.resolve().parent
     video = folder / "video_30fps_1080p.mp4"
@@ -80,16 +86,17 @@ def main():
     cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * FPS).abs() <= 1])
 
     change = picture_change(video)
-    cuts = find_cuts(change, people, court)
+    cuts = find_cuts(change, people, court, a.doubles)
     later = np.arange(len(change)) + int(PAUSE_S * FPS) * np.searchsorted(cuts, np.arange(len(change)), side="right")
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     with contextlib.redirect_stdout(io.StringIO()):
-        events = point_finder.find_events(balls, people, court, 1920, cam, FPS, a.workers)
+        events = point_finder.find_events(balls, people, court, 1920, cam, FPS, a.workers, doubles=a.doubles)
     out = rally_outcomes.rally_outcomes(events, fps=FPS)
     for k in ("start_frame", "end_frame"):                  # back to the video's own frames, where the scoreboard was read
         out[k] = np.searchsorted(later, out[k], side="right") - 1
     print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each")
-    score_vs_scoreboard.report(a.vid, score_vs_scoreboard.evaluate(a.vid, events, out))
+    df = score_vs_scoreboard.evaluate(a.vid, events, out)
+    score_vs_scoreboard.report(a.vid, df[df.point > a.after_point])
 
 
 if __name__ == "__main__":

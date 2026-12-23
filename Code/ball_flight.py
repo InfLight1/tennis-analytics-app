@@ -14,6 +14,7 @@ import os
 import numpy as np
 import pandas as pd
 
+import config
 import court_camera
 
 G = 981.0
@@ -21,6 +22,7 @@ K_DRAG = 1.9e-4          # 1/cm, tennis ball
 R_BALL = 3.3
 NET_X = 1188.5
 COURT_L, COURT_W = 2377.0, 823.0
+ALLEY = float(config.DOUBLES_ALLEY)
 
 P = dict(                # every tunable number
     sig_px=7.0,          # pixel noise of a box centre (4K)
@@ -39,11 +41,14 @@ P = dict(                # every tunable number
     c_hidden=2.0,
     hidden_speed=2500.0, # cm/s: how far it can have gone meanwhile
     c_net=5.0,
+    at_tape=100.0, c_at_tape=8.0,        # cm: a volley this close to the net that ends in the net is the shot before it
+    lost_s=2.0, c_lost=10.0,             # a rally may go on this soon after a shot nobody could follow
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
     at_net=4,            # frames: an unseen flight ends in the net only if a ball is then seen there this long
     c_hit_end=5.0,       # rally ending on a hit
     prior_w=0.5,
     border_px=3.1, depth_sig=0.6, size_w=0.7,
+    person_cm=172.0, feet_px=8.0,        # doubles: how tall a player is, and how far off the feet of a box can be
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
 )
@@ -87,6 +92,71 @@ def players_by_side(players, cam, nframes):
             full["x"] = full.x.clip(lower=P["far_min_x"])
         out[:, s] = full.interpolate(limit=45, limit_direction="both").to_numpy()
     return out
+
+
+def team_positions(players, cam):
+    """Doubles: every player box over our court with its ground position (x, y) in cm.
+    Depth comes from the feet and from how tall the box is: the net hides the feet of the far players."""
+    d = players.dropna(subset=["x1"]).reset_index(drop=True)
+    mx, tall = ((d.x1 + d.x2) / 2).to_numpy(float), np.maximum((d.y2 - d.y1).to_numpy(float), 1.0)
+    feet = cam.ground(np.c_[mx, d.y2])
+    reach = np.hypot(feet[:, 0] - cam.pos[0], feet[:, 1] - cam.pos[1])
+    by_size = cam.f * P["person_cm"] / tall
+    s_feet, s_size = reach ** 2 / (cam.f * cam.pos[2]) * P["feet_px"] + 10, 0.1 * by_size
+    w = np.where(np.isfinite(reach), s_size ** 2 / (s_size ** 2 + s_feet ** 2), 0.0)
+    depth = np.where(w > 0, np.nan_to_num(reach) * w + by_size * (1 - w), by_size)
+    ray = cam.rays(np.c_[mx, d.y2])[:, :2]
+    pos = cam.pos[:2] + ray / np.linalg.norm(ray, axis=1, keepdims=True) * depth[:, None]
+    d = d.assign(x=pos[:, 0], y=pos[:, 1])
+    d = d[(d.y > -350 - ALLEY) & (d.y < 1170 + ALLEY) & (d.x > -900) & (d.x < 3300)].sort_values(["track_id", "frame"])
+    d[["x", "y"]] = d.groupby("track_id")[["x", "y"]].transform(lambda v: v.rolling(15, center=True, min_periods=1).median())
+    return d
+
+
+def _first_per_side(d, order, nframes):
+    out = np.full((nframes, 2, 2), np.nan)
+    d = d.assign(order=order)
+    d = d[(d.frame >= 0) & (d.frame < nframes)].sort_values("order")
+    for s, side in enumerate((d[d.x < NET_X], d[d.x >= NET_X])):
+        out[:, s] = side.groupby("frame")[["x", "y"]].first().reindex(range(nframes)).to_numpy()
+    return out
+
+
+def _bridged(a):
+    for s in (0, 1):
+        a[:, s] = pd.DataFrame(a[:, s]).interpolate(limit=45, limit_direction="both").to_numpy()
+    return a
+
+
+def deepest(team, nframes):
+    """(nframes, 2, 2): on each side the player furthest from the net, who serves or returns; nan where unseen."""
+    out = _first_per_side(team, -(team.x - NET_X).abs(), nframes)
+    for s in (0, 1):
+        seen = np.isfinite(out[:, s])
+        out[:, s] = np.where(seen, pd.DataFrame(out[:, s]).rolling(31, center=True, min_periods=1).median(), np.nan)
+    out[:, 1, 0] = np.maximum(out[:, 1, 0], P["far_min_x"])
+    return out
+
+
+def partners(team, nframes):
+    """(nframes, 2, 2): on each side the partner of the deepest player: distance from the net and place across the court;
+    nan when only one player is seen."""
+    team = team.assign(gap=(team.x - NET_X).abs())
+    out = np.full((nframes, 2, 2), np.nan)
+    for s, side in enumerate((team[team.x < NET_X], team[team.x >= NET_X])):
+        g = side.sort_values("gap").groupby("frame")
+        out[:, s] = g[["gap", "y"]].first()[g.size() > 1].reindex(range(nframes)).to_numpy()
+    return out
+
+
+def closest(team, nframes, f, px):
+    """(nframes, 2, 2): on each side the player nearest to the ball in the picture, who hits it. f, px: the linked ball."""
+    ball = pd.DataFrame(px, index=f).groupby(level=0).first().reindex(range(nframes)).interpolate(limit=15, limit_direction="both")
+    u, v = ball.reindex(team.frame).to_numpy().T
+    du = np.maximum(np.maximum(team.x1 - u, u - team.x2), 0)
+    dv = np.maximum(np.maximum(team.y1 - v, v - team.y2), 0)
+    off = np.hypot(du, 0.5 * dv) / (team.y2 - team.y1)
+    return _bridged(_first_per_side(team, off.fillna(9.0 - (team.x - NET_X).abs() / 1e4), nframes))
 
 
 def ball_arrays(ball):
@@ -148,11 +218,11 @@ def ball_distance(cam, size):
     return cam.f * 6.7 / np.maximum(size - P["border_px"], 1.0)
 
 
-def over_our_court(cam, px, size):
+def over_our_court(cam, px, size, alley=0.0):
     """Could a real tennis ball of this apparent size be above our court? A ball on the next court looks too small."""
     d, o = cam.rays(px), cam.pos
     lo, hi = np.zeros(len(d)), np.full(len(d), 1e9)
-    for k, (a, b) in ((0, (-300, 2900)), (1, (-300, 1123)), (2, (0, 1000))):
+    for k, (a, b) in ((0, (-300, 2900)), (1, (-300 - alley, 1123 + alley)), (2, (0, 1000))):
         with np.errstate(divide="ignore", invalid="ignore"):
             t1, t2 = (a - o[k]) / d[:, k], (b - o[k]) / d[:, k]
         lo, hi = np.maximum(lo, np.fmin(t1, t2)), np.minimum(hi, np.fmax(t1, t2))
@@ -261,12 +331,14 @@ def candidate_times(f, px):
 class Flights:
     """Linear fit: parameters p0(3), v0(3), extra vertical acceleration(1)."""
 
-    def __init__(self, cam, boxes, fps, players, setups=None, at_net=()):
+    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0):
         self.at_net = np.asarray(at_net, int)
         self.setups = setups
         f, px, valid, linked, size = boxes
         self.depth = ball_distance(cam, size)
         self.cam, self.f, self.fps, self.pl = cam, f, fps, players
+        self.servers = players if servers is None else servers       # doubles: who serves is not who is near the ball
+        self.alley = alley
         self.valid, self.linked = valid, linked
         self.px = px[:, 0]                                   # main box per frame (linked, else most confident)
         rm = cam.R @ np.diag([1.0, 1.0, -1.0])
@@ -414,9 +486,11 @@ class Flights:
     def _guess(self, frames, types, other):
         """Rough position along the court of a ball at an event of this type."""
         fr = np.clip(frames, 0, len(self.pl) - 1)
-        near = np.where(np.isfinite(self.pl[fr, 0, 0]), self.pl[fr, 0, 0], -100.0) + 40
-        far = np.where(np.isfinite(self.pl[fr, 1, 0]), self.pl[fr, 1, 0], 2480.0) - 40
-        out = np.where(np.isin(types, (SN, HN)), near, np.where(np.isin(types, (SF, HF)), far, 0.0))
+        out = np.zeros(len(fr))
+        for pl, serve, side, unseen, fwd in ((self.servers, SN, 0, -100.0, 40), (self.servers, SF, 1, 2480.0, -40),
+                                             (self.pl, HN, 0, -100.0, 40), (self.pl, HF, 1, 2480.0, -40)):
+            x = pl[fr, side, 0]
+            out = np.where(types == serve, np.where(np.isfinite(x), x, unseen) + fwd, out)
         out = np.where(types == BN, 600.0, out)
         out = np.where(types == BF, 1800.0, out)
         out = np.where(types == NT, NET_X, out)
@@ -455,7 +529,8 @@ class Flights:
             on[:, 3 + k] = 1
         for slot, types, frames, tau in ((7, ta, fa, zero), (10, tb, fb, T)):
             for side, serve, hit in ((0, SN, HN), (1, SF, HF)):
-                pl = self.pl[np.clip(frames, 0, len(self.pl) - 1), side]
+                at = np.clip(frames, 0, len(self.pl) - 1)
+                pl = np.where((types == serve)[:, None], self.servers[at, side], self.pl[at, side])
                 seen = np.isfinite(pl[:, 0])
                 px = np.where(seen, pl[:, 0], -100.0 if side == 0 else 2480.0)
                 py = np.where(seen, pl[:, 1], 411.0)
@@ -523,8 +598,9 @@ class Flights:
         for types, pts in ((ta, p0), (tb, p1)):
             isb = (types == BN) | (types == BF)
             wrong = np.where(types == BN, pts[:, 0] - NET_X, NET_X - pts[:, 0])
+            wide = 250 + self.alley
             out = (np.maximum(-pts[:, 0] - 250, 0) + np.maximum(pts[:, 0] - COURT_L - 250, 0)
-                   + np.maximum(-pts[:, 1] - 250, 0) + np.maximum(pts[:, 1] - COURT_W - 250, 0))
+                   + np.maximum(-pts[:, 1] - wide, 0) + np.maximum(pts[:, 1] - COURT_W - wide, 0))
             pen += np.where(isb, np.minimum(np.maximum(wrong, 0) / 40, 8) + np.minimum(out / 50, 8), 0)
         sc = gain - pen - 3.0 - np.where(tb == NT, 5.0, 0)
         sc[(nd < 3) | ((ta != BN) & (ta != BF) & (nd < 4))] = -1e9
@@ -546,7 +622,7 @@ CACHE = None       # a folder: keep solved flights between tuning runs (rule cha
 def _cache_file(fl, times):
     if not CACHE:
         return None
-    h = hashlib.md5(times.tobytes() + fl.px.tobytes() + fl.cam.params().tobytes() + repr([P[k] for k in ("depth_sig", "size_w", "border_px", "tau", "sig_px", "miss", "far_min_x", "far_serve_x")]).encode() + fl.valid.tobytes() + fl.pl[times[0]:times[-1]].tobytes())
+    h = hashlib.md5(times.tobytes() + fl.px.tobytes() + fl.cam.params().tobytes() + repr([P[k] for k in ("depth_sig", "size_w", "border_px", "tau", "sig_px", "miss", "far_min_x", "far_serve_x")]).encode() + fl.valid.tobytes() + fl.pl[times[0]:times[-1]].tobytes() + fl.servers[times[0]:times[-1]].tobytes())
     return os.path.join(CACHE, h.hexdigest() + ".npy")
 
 
@@ -611,6 +687,7 @@ def decode_chunk(fl, times, S=None):
     hidden = ((S["sc"] < -1e8) & (seen[:, None] <= 3) & (((ta == BN) & (tb == HN)) | ((ta == BF) & (tb == HF)))[None]
               & (span <= P["hidden_s"] * fps) & np.isfinite(S["p1"]).all(2))
     S["sc"] = np.where(hidden, -P["miss"] * span - P["c_hidden"] - P["c_event"], S["sc"])
+    S["sc"] = S["sc"] - P["c_at_tape"] * ((np.abs(S["p0"][..., 0] - NET_X) < P["at_tape"]) & (tb == NT)[None])
     S["sc"] = S["sc"] - P["c_over_tape"] * (_over_tape(fl, times)[ib][:, None] & (tb == NT)[None])
 
     into = [[] for _ in range(n)]      # pairs ending at node
@@ -621,7 +698,8 @@ def decode_chunk(fl, times, S=None):
     into = [np.array(v, int) for v in into]
 
     best = np.full((npair, nk), -1e18)
-    back = np.full((npair, nk, 2), -1, int)          # previous (pair, kind); (-1, idle node) at a rally start
+    back = np.full((npair, nk, 2), -1, int)          # previous (pair, kind); (-1, idle node) at a rally start;
+                                                     # (-2, node) where the rally goes on after a lost shot
     idle_best, idle_node = 0.0, -1                   # best total of finished rallies before now
     finished = [(0.0, None)] * n                     # per node: (total, (pair,kind)) of a rally ending there
     ready = 0
@@ -648,8 +726,11 @@ def decode_chunk(fl, times, S=None):
         if not len(outof[i]):
             continue
         q_out = np.array(outof[i])
+        a = np.searchsorted(times, times[i] - P["lost_s"] * fps)
+        ends = {j: PAIRS[finished[j][1][1]][1] for j in range(a, i) if finished[j][1] is not None}
+        lost = {t: max((j for j, e in ends.items() if e in (HN, HF, EN) and e != t), key=lambda j: finished[j][0],
+                       default=None) for t in (HN, HF)}          # not after a bounce or a net: that shot was seen to the end
         for t, kf in kinds_from.items():
-            prev_best = prev_id = None
             if t in (SN, SF):
                 start = idle_best - P["c_rally"] + serve_bonus[i, 0 if t == SN else 1]
                 v = start + S["sc"][np.ix_(q_out, kf)]
@@ -659,6 +740,11 @@ def decode_chunk(fl, times, S=None):
                     best[q_out[a], kf[b]] = v[a, b]
                     back[q_out[a], kf[b]] = (-1, idle_node)
                 continue
+            if lost.get(t) is not None:
+                v = finished[lost[t]][0] - P["c_lost"] + S["sc"][np.ix_(q_out, kf)]
+                for a, b in zip(*np.nonzero(v > best[np.ix_(q_out, kf)])):
+                    best[q_out[a], kf[b]] = v[a, b]
+                    back[q_out[a], kf[b]] = (-2, lost[t])
             kt = kinds_to[t]
             if not len(into[i]) or not len(kt):
                 continue
@@ -705,7 +791,9 @@ def decode_chunk(fl, times, S=None):
         while True:
             segs.append((q, k))
             pq, pk = back[q, k]
-            if pq < 0:
+            if pq == -2:
+                pq, pk = finished[pk][1]
+            elif pq < 0:
                 node = pk
                 break
             q, k = pq, pk
@@ -718,7 +806,7 @@ def decode_chunk(fl, times, S=None):
 
 def _over_tape(fl, times):
     """Is the ball seen above the net's tape shortly after each time? Then the net did not stop it then."""
-    y = np.linspace(-91.0, COURT_W + 91.0, 25)
+    y = np.linspace(-91.0 - fl.alley, COURT_W + fl.alley + 91.0, 25)
     tape = fl.cam.project(np.c_[np.full(25, NET_X), y, court_camera.net_height(y)])[0]
     order = np.argsort(tape[:, 0])
     above = fl.px[:, 1] < np.interp(fl.px[:, 0], tape[order, 0], tape[order, 1]) - 12
@@ -728,10 +816,10 @@ def _over_tape(fl, times):
     return seen[z] - seen[a] >= 4
 
 
-def frames_at_net(cam, cands, conf=0.15):
+def frames_at_net(cam, cands, conf=0.15, alley=0.0):
     """Frames with a ball low at the net, where the net drops it."""
     c = cands[cands.confidence >= conf].dropna(subset=["pixel_x"]).sort_values("frame")
-    y = np.linspace(-91.0, COURT_W + 91.0, 25)
+    y = np.linspace(-91.0 - alley, COURT_W + alley + 91.0, 25)
     foot = cam.project(np.c_[np.full(25, NET_X), y, np.zeros(25)])[0]
     tape = cam.project(np.c_[np.full(25, NET_X), y, court_camera.net_height(y)])[0]
     f, px = c.frame.to_numpy(int), c[["pixel_x", "pixel_y"]].to_numpy(float)
@@ -779,7 +867,7 @@ def _toss_bonus(fl, times):
         dy = p[0, 1] - p[:, 1].min()
         dx = np.ptp(p[:, 0])
         for side in (0, 1):
-            pl = fl.pl[min(t, len(fl.pl) - 1), side]
+            pl = fl.servers[min(t, len(fl.pl) - 1), side]
             if not np.isfinite(pl[0]):
                 continue
             behind = fl.setups is not None or (pl[0] < 60 if side == 0 else pl[0] > COURT_L - 100)
@@ -788,7 +876,7 @@ def _toss_bonus(fl, times):
             toss = dy > (120 if side == 0 else 35) and dx < (260 if side == 0 else 110)
             out[i, side] = (4.0 if behind else -12.0) + (6.0 if toss and close else -3.0)
         for side in (0, 1):
-            pl = fl.pl[min(t, len(fl.pl) - 1), side]
+            pl = fl.servers[min(t, len(fl.pl) - 1), side]
             if not np.isfinite(pl[0]):
                 out[i, side] = -10.0
     return out
@@ -867,7 +955,7 @@ def last_shot(fl, frame, side, next_frame):
     extra = max(tg - T, 0)
     unsure_in = extra > P["seen_to_ground"]
     sg = np.sqrt(np.maximum(np.diag(J @ cov @ J.T), 0) + 25.0 ** 2 + (150.0 * extra) ** 2)
-    if unsure_in and _in_bounds(pos[ig, :2], sg) is True:
+    if unsure_in and _in_bounds(pos[ig, :2], sg, fl.alley) is True:
         sg = np.full(2, np.nan)             # nobody saw it land in, so it does not count as in
     return "bounce", int(frame + round(tg * fl.fps)), pos[ig, 0], pos[ig, 1], sg
 
@@ -899,11 +987,11 @@ def _bounce_spot(seg_in, seg_out, fl, frame):
     return mean, np.sqrt(1 / w.sum(0) + spread)
 
 
-def _in_bounds(xy, sig):
+def _in_bounds(xy, sig, alley=0.0):
     """In or out by the landing spot (3 cm of grace for the line); nan when the spot is not known."""
     if np.isnan(sig).any():
         return np.nan
-    return bool(-3.0 < xy[0] < COURT_L + 3.0 and -3.0 < xy[1] < COURT_W + 3.0)
+    return bool(-3.0 < xy[0] < COURT_L + 3.0 and -3.0 - alley < xy[1] < COURT_W + alley + 3.0)
 
 
 COLS = ["rally_id", "rally_start_frame", "rally_end_frame", "has_hit", "event_type", "frame", "player_side",
@@ -911,13 +999,32 @@ COLS = ["rally_id", "rally_start_frame", "rally_end_frame", "has_hit", "event_ty
         "shot_type_geometry_bounce_disagreement", "sigma_x", "sigma_y", "ball_seen"]
 
 
+def _lost_landing(fl, seg, next_frame):
+    """Row for the bounce of a shot that was lost in the middle of a rally, when it came down before the next hit."""
+    frame, typ = (seg["fb"], seg["tb"]) if seg["tb"] in (HN, HF) else (seg["fa"], seg["ta"])
+    if typ not in (SN, SF, HN, HF):
+        return []
+    r = last_shot(fl, frame, "near" if typ in (SN, HN) else "far", next_frame + 10)
+    if r is None or r[0] != "bounce" or r[1] >= next_frame:
+        return []
+    _, at, x, y, sg = r
+    inside = _in_bounds(np.array([x, y]), sg, fl.alley)
+    return [dict(frame=at, event_type="bounce", player_side="", table_x=x, table_y=y, estimated=True, pos_source="fitted",
+                 pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
+                 in_bounds=True if inside is True else np.nan)]                  # play went on, so nobody called it out
+
+
 def to_rows(rallies, fl):
     rows = []
     for rid, segs in enumerate(rallies, 1):
         ev = []
-        nodes = [(segs[0]["fa"], segs[0]["ta"], None, segs[0])]
+        nodes, lost = [(segs[0]["fa"], segs[0]["ta"], None, segs[0])], []
         for k, s in enumerate(segs):
-            nodes.append((s["fb"], s["tb"], s, segs[k + 1] if k + 1 < len(segs) else None))
+            if k and s["fa"] != segs[k - 1]["fb"]:                       # play went on after a lost shot
+                nodes.append((s["fa"], s["ta"], None, s))
+                lost += _lost_landing(fl, segs[k - 1], s["fa"])
+            follows = k + 1 < len(segs) and segs[k + 1]["fa"] == s["fb"]
+            nodes.append((s["fb"], s["tb"], s, segs[k + 1] if follows else None))
         for frame, typ, sin, sout in nodes:
             if typ == EN:
                 continue
@@ -932,10 +1039,11 @@ def to_rows(rallies, fl):
             elif typ in (BN, BF):
                 xy, sg = _bounce_spot(sin, sout, fl, frame)
                 row.update(event_type="bounce", table_x=xy[0], table_y=xy[1], sigma_x=sg[0], sigma_y=sg[1],
-                           in_bounds=_in_bounds(xy, sg), estimated=False, pos_source="measured")
+                           in_bounds=_in_bounds(xy, sg, fl.alley), estimated=False, pos_source="measured")
             else:
                 row.update(event_type="net", table_x=NET_X, table_y=np.nan)
             ev.append(row)
+        ev = sorted(ev + lost, key=lambda e: e["frame"])
         nxt = rallies[rid][0]["fa"] if rid < len(rallies) else int(fl.f[-1]) + 100
         if len(ev) > 1 and ev[-1]["event_type"] == "net" and ev[-2]["event_type"] == "hit":
             land = seen_landing(fl, ev[-2]["frame"], nxt)
@@ -950,12 +1058,12 @@ def to_rows(rallies, fl):
                 xy, sg = _bounce_spot(None, land[1], fl, land[0])
                 ev.append(dict(frame=land[0], event_type="bounce", player_side="", table_x=xy[0], table_y=xy[1],
                                estimated=False, pos_source="measured", pos_offset_frames=0.0, shot_type="",
-                               sigma_x=sg[0], sigma_y=sg[1], in_bounds=_in_bounds(xy, sg)))
+                               sigma_x=sg[0], sigma_y=sg[1], in_bounds=_in_bounds(xy, sg, fl.alley)))
             elif r is not None:
                 kind, fr, x, y, sg = r
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,
                                pos_source="fitted", pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
-                               in_bounds=_in_bounds(np.array([x, y]), sg) if kind == "bounce" else np.nan))
+                               in_bounds=_in_bounds(np.array([x, y]), sg, fl.alley) if kind == "bounce" else np.nan))
         hits = [e["frame"] for e in ev if e["event_type"] == "hit"]
         after = fl.f[fl.linked] - (hits[-1] if hits else 0)
         seen = ((after > 0) & (after <= 1.5 * fl.fps)).sum() / (1.5 * fl.fps) if hits else np.nan   # share of frames
@@ -1003,13 +1111,17 @@ def _decode_side_by_side(stretches, workers):
         return list(ex.map(_decode_task, [(k, _joined(p) if p else None) for k, p in enumerate(parts)]))
 
 
-def find_events(ball, players, cam, fps, candidates, setups=None, workers=1):
+def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None):
     """ball: linked ball table (one box per frame); candidates: every detector box; setups: serve formations
-    [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's."""
+    [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from team_positions."""
     f, px = ball_arrays(ball)
     if len(f) < 8:
         return pd.DataFrame(columns=COLS)
-    pl = players_by_side(players, cam, int(f.max()) + 200)
+    nframes = int(f.max()) + 200
+    if team is None:
+        pl, who = players_by_side(players, cam, nframes), {}
+    else:
+        pl, who = closest(team, nframes, f, px), dict(servers=_bridged(deepest(team, nframes)), alley=ALLEY)
     boxes = candidate_boxes(candidates, f, px)
     stretches = []
     for c in chunks(f, int(1.8 * fps)):
@@ -1018,10 +1130,10 @@ def find_events(ball, players, cam, fps, candidates, setups=None, workers=1):
         a, z = np.searchsorted(boxes[0], [f[c[0]] - 20, f[c[-1]] + 16])
         times = candidate_times(f[c], px[c])
         if len(times) > 1:
-            stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups), times))
+            stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups, **who), times))
     if workers > 1:
         found = _decode_side_by_side(stretches, workers)
     else:
         found = [decode_chunk(fl, times) for fl, times in stretches]
     rallies = [r for part in found for r in part]
-    return to_rows(rallies, Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates)))
+    return to_rows(rallies, Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)), **who))

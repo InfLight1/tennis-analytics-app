@@ -42,26 +42,34 @@ def _scaled(df, cols, s):
     return df
 
 
-def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1):
+def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1, doubles=False):
     """balls: every ball box; players: every player box (both in the marked view, `width` pixels wide).
     camera: from fit_camera. -> rally_events_resolved rows."""
     s = WIDTH / width
     balls, players = _scaled(balls, BALL_XY, s), _scaled(players, ["x1", "y1", "x2", "y2"], s)
     balls = balls[ball_flight.over_our_court(camera, balls[["pixel_x", "pixel_y"]].to_numpy(float),
-                                             ball_flight.ball_size(balls))].reset_index(drop=True)
+                                             ball_flight.ball_size(balls), ball_flight.ALLEY if doubles else 0.0)].reset_index(drop=True)
     if not len(balls) or not len(players):
         return None
     total = int(max(balls.frame.max(), players.frame.max())) + 1
     linked = pd.DataFrame(ball_linker.link_ball_detections(balls.to_dict("records"), total, frame_w=WIDTH))
     linked["type"] = "ball"
 
-    tr = serve_formation.tracks(players, np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0]))
+    team = None
+    if doubles:
+        team = ball_flight.team_positions(players, camera)
+        back = ball_flight.deepest(team, total)
+        tr = {"near": back[:, 0], "far": back[:, 1], "partner": ball_flight.partners(team, total)}
+        cuts = []                    # partners swap places, which looks like a cut
+    else:
+        tr = serve_formation.tracks(players, np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0]))
+        cuts = serve_formation.cuts(tr)
     lineups = serve_formation.formations(tr, fps)
     setups = [(f["start"], f["end"], f["side"]) for f in lineups]
-    events = ball_flight.find_events(linked, players, camera, fps, balls, setups, workers)
+    events = ball_flight.find_events(linked, players, camera, fps, balls, setups, workers, team)
     if not len(events):
         return None
-    return add_formations(events, lineups, serve_formation.cuts(tr))
+    return add_formations(events, lineups, cuts)
 
 
 def _picture(video, seconds):
@@ -74,7 +82,7 @@ def _picture(video, seconds):
     return image if ok else None
 
 
-def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1):
+def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1, doubles=False):
     """The whole step for one video. balls, players: raw boxes in the video's own pixels; path: camera_steady path;
     marked_at: the second of the video the court was marked on. -> events, or None when the older step should be used."""
     image = _picture(video, marked_at)
@@ -88,7 +96,7 @@ def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, wo
     print(f"camera explains {camera.coverage:.0%} of the court lines and net: {camera.describe()}")
     if camera.coverage < MIN_COVERAGE:
         return None
-    return find_events(balls, players, image_to_court, width, camera, fps, workers)
+    return find_events(balls, players, image_to_court, width, camera, fps, workers, doubles)
 
 
 def add_formations(events, lineups, cuts):

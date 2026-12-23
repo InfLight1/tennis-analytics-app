@@ -7,7 +7,8 @@ DEVELOPMENT = ("YI9KjALM9q8", "JReOUveKesY", "VmAJb-1wqdE",
 EXAM_LIGHT = {"b0zYvD-8PjY": "day", "FCoNsT2hgeY": "evening", "mzwn-XM7fS8": "night",
               "KzFiUhCXeZU": "day", "pW4225TgwH8": "day",    # KzFi indoor (lit hall), pW42 clay
               "kuFXRUjkfTE": "day", "YCRwTk-vIWs": "evening",   # kuFX 720p: reserved, not scored (app takes 1080p/4K)
-              "6yZtZLDnrpA": "indoor",                         # 4K indoor mixed doubles, scoreboard
+              "6yZtZLDnrpA": "indoor",                         # 4K indoor mixed doubles, scoreboard; points 1-91 used for tuning,
+                                                               # 92-182 scored once (Dec 22)
               "Zi5lvqmDCoM": "day"}
 # Point exam: one fixed camera per match. b0zY stays reserved but is a vlog (camera moves, talking head).
 POINT_EXAM = ("FCoNsT2hgeY", "YCRwTk-vIWs", "6yZtZLDnrpA", "KzFiUhCXeZU", "pW4225TgwH8", "mzwn-XM7fS8")

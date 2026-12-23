@@ -104,14 +104,15 @@ To test the app, I labeled one full match by hand, point by point, and compared 
 - It picked the correct winner for **17 of 20 points (85%)**, and every winner it called was right. For the other 3 it called no winner rather than a wrong one.
 - 6 of those 20 were first serves the app had to work out were faults.
 - It named the right server for **every point it found**, which matters because the two-serve rule depends on knowing who is serving.
-- That is one match on one court. On two matches kept out of all tuning, on courts the app had never seen and scored against the on-screen scoreboard, it picked the right winner for **36 of 43 points in the day (84%)** and **47 of 70 in the evening (67%)**. Those videos had the time between points edited out, so I put 10-second pauses back in before scoring; without them the scores were 28 of 43 and, on a slightly older version, 45 of 70. Doubles is not measured yet, and **filming more matches for final validation is next**.
+- That is one match on one court. On two matches kept out of all tuning, on courts the app had never seen and scored against the on-screen scoreboard, it picked the right winner for **34 of 43 points in the day (79%)** and **50 of 70 in the evening (71%)**. Those videos had the time between points edited out, so I put 10-second pauses back in before scoring; without them the app joins some points together and scores lower.
+- **Doubles is less reliable.** I tuned on the first half of one doubles match and scored the second half once: the right winner for **48 of 91 points (53%)**. The calls it didn't mark as unsure were right 36 of 48 times (75%). A black box in that video hides one of the four players the whole time, so this is a hard case, and **filming more matches for final validation is next**.
 
 ## What I'm improving
 
 - **Testing on more matches.** I want to label matches on different courts, with different players and lighting, so the point calls keep getting more reliable.
 - **Sharper calls at the far end.** A single pixel at the far baseline covers 5 to 10 centimeters, so I am working on making in and out calls there as exact as the near side.
 - **New courts.** I am labeling reuse-allowed match videos from other courts online, so the ball model learns courts it has never seen.
-- **Doubles.** Court marking and team names for doubles are built; the point calls for doubles are still being tested.
+- **Doubles.** The app now follows all four players and works out points in doubles, but its calls need to get much closer to singles.
 
 While the app is in testing, signing up uses a passcode. The example report is open for anyone to see.
 

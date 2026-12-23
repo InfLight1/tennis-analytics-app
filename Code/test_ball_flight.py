@@ -8,6 +8,7 @@ import ball_flight
 import court_camera
 import frame_copies
 import point_finder
+import serve_formation
 
 FPS = 30
 
@@ -44,8 +45,9 @@ LONG = [((30, 560, 90), (2560, 400, 3.3), 45)]
 WINNER = [((30, 560, 90), (1750, 250, 3.3), 32), ((1750, 250, 3.3), (2700, 150, 60), 28)]
 
 
-def scene(cam, last=LONG):
-    """A serve in, a return, and a last shot by the near player: long, or a winner nobody reaches."""
+def scene(cam, last=LONG, partners=()):
+    """A serve in, a return, and a last shot by the near player: long, or a winner nobody reaches.
+    partners: where the doubles partners stand."""
     legs = [((20, 450, 265), (1650, 250, 3.3), 22), ((1650, 250, 3.3), (2430, 200, 100), 18),
             ((2430, 200, 100), (500, 500, 3.3), 38), ((500, 500, 3.3), (30, 560, 90), 20)] + last
     path = np.concatenate([flight(*leg) for leg in legs] + [np.array([legs[-1][1]])])
@@ -56,7 +58,7 @@ def scene(cam, last=LONG):
                               y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
     people = []
     for frame in range(start + len(px) + 60):
-        for tid, (x, y, tall) in enumerate(((-20, 480, 180), (2450, 190, 180))):
+        for tid, (x, y, tall) in enumerate(((-20, 480, 180), (2450, 190, 180), *partners)):
             foot, head = cam.project([[x, y, 0], [x, y, tall]])[0]
             h = foot[1] - head[1]
             people.append(dict(frame=frame, track_id=tid, type="player", x1=foot[0] - h / 5, x2=foot[0] + h / 5,
@@ -70,6 +72,67 @@ def court_matrix(cam):
     court = np.array([[0, 0], [2377, 0], [2377, 823], [0, 823]], np.float32)
     px = cam.project(np.c_[court, np.zeros(4)])[0].astype(np.float32)
     return cv2.getPerspectiveTransform(px, court)
+
+
+PARTNERS = ((900, 200, 175), (1750, 620, 175))
+ALLEY = [((30, 560, 90), (2000, 890, 3.3), 34), ((2000, 890, 3.3), (2700, 1000, 60), 22)]
+
+
+class Doubles(unittest.TestCase):
+    def events(self, last, doubles=True):
+        cam = phone()
+        balls, people, times = scene(cam, last, PARTNERS)
+        return point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, doubles=doubles), times
+
+    def test_reads_back_a_rally_with_four_players(self):
+        ev, times = self.events(LONG)
+        self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
+        self.assertEqual(ev.player_side[ev.event_type == "hit"].tolist(), ["near", "far", "near"])
+        self.assertLessEqual(np.abs(ev.frame.to_numpy() - times).max(), 3)
+        self.assertFalse(ev.in_bounds.iloc[-1])
+
+    def test_the_alley_is_in_for_doubles_only(self):
+        self.assertTrue(self.events(ALLEY)[0].in_bounds.iloc[-1])
+        self.assertFalse(self.events(ALLEY, doubles=False)[0].in_bounds.iloc[-1])
+
+    def test_finds_who_serves_and_who_is_at_the_ball(self):
+        cam = phone()
+        _, people, _ = scene(cam, partners=PARTNERS)
+        team = ball_flight.team_positions(people, cam)
+        back = ball_flight.deepest(team, 60)[30]
+        np.testing.assert_allclose(back[:, 1], [480, 190], atol=40)
+        at_net = cam.project([[1750, 620, 130]])[0]
+        hitter = ball_flight.closest(team, 60, np.arange(60), np.repeat(at_net, 60, 0))[30]
+        np.testing.assert_allclose(hitter[1], [1750, 620], atol=60)
+
+
+    @staticmethod
+    def lineup(near, near_partner, far, far_partner, frames=60):
+        """Four players standing still, each (distance from the net, place across), as serve_formation wants them."""
+        still = lambda *v: np.tile(np.array(v, float), (frames, 1))
+        return {"near": still(1188.5 - near[0], near[1]), "far": still(1188.5 + far[0], far[1]),
+                "partner": np.stack([still(*near_partner), still(*far_partner)], 1)}
+
+    def test_the_team_with_a_partner_at_the_net_serves(self):
+        near = self.lineup((1250, 760), (350, 180), (1200, 100), (700, 600))
+        far = self.lineup((1250, 760), (700, 180), (1200, 250), (250, 650))
+        self.assertEqual([(f["side"], f["deuce"]) for f in serve_formation.formations(near)], [("near", True)])
+        self.assertEqual([(f["side"], f["deuce"]) for f in serve_formation.formations(far)], [("far", True)])
+
+    def test_partners_in_the_same_half_are_not_lined_up(self):
+        self.assertEqual(serve_formation.formations(self.lineup((1250, 760), (350, 600), (1200, 100), (700, 600))), [])
+
+    def test_no_partner_in_sight_does_not_name_a_server(self):
+        tr = self.lineup((1250, 760), (350, 180), (1200, 100), (700, 600))
+        tr["partner"][:] = np.nan
+        self.assertEqual(serve_formation.formations(tr), [])
+
+    def test_nobody_in_sight_is_no_lineup(self):
+        tr = {k: np.full_like(v, np.nan) for k, v in self.lineup((1250, 760), (350, 180), (1200, 100), (700, 600)).items()}
+        self.assertEqual(serve_formation.formations(tr), [])
+
+    def test_one_odd_lineup_does_not_change_the_server(self):
+        self.assertEqual(serve_formation._whole_games([2, 1.5, -1, 2, -2, -2, -1.5, 0.5, -2]), [1] * 4 + [-1] * 5)
 
 
 class BallFlight(unittest.TestCase):
@@ -94,6 +157,19 @@ class BallFlight(unittest.TestCase):
         self.assertEqual(ev.rally_id.nunique(), 1)
         self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
         self.assertLessEqual(np.abs(ev.frame.to_numpy() - times).max(), 4)
+
+    def test_play_goes_on_after_a_shot_nobody_could_follow(self):
+        """The return is lost on its way back, bounce and all, and seen again once the near player has hit it."""
+        cam = phone()
+        balls, people, times = scene(cam)
+        balls = balls[(balls.frame < times[2] + 25) | (balls.frame > times[4] + 1)]
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS)
+        self.assertEqual(ev.rally_id.nunique(), 1)
+        hits = ev[ev.event_type == "hit"]
+        self.assertEqual(hits.player_side.tolist(), ["near", "far", "near"])
+        self.assertGreater(hits.table_x.iloc[1], 1900)                    # the far hit, not the place of the next one
+        self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
+        self.assertLess(abs(ev.frame.iloc[3] - times[3]), 6)              # where the lost shot must have come down
 
     def test_a_ball_that_bounces_up_over_the_tape_was_not_a_net_ball(self):
         cam = phone()
@@ -140,7 +216,7 @@ class BallFlight(unittest.TestCase):
     def _over_tape(balls, cam, times):
         """The rule on its own: seen above the tape after the bounce, not after the ball is gone."""
         class Seen:
-            f, px, fps = balls.frame.to_numpy(), balls[["pixel_x", "pixel_y"]].to_numpy(), FPS
+            f, px, fps, alley = balls.frame.to_numpy(), balls[["pixel_x", "pixel_y"]].to_numpy(), FPS, 0.0
         Seen.cam = cam
         return ball_flight._over_tape(Seen, times).tolist()
 

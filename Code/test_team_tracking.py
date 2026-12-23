@@ -1,5 +1,7 @@
 import unittest
 from unittest.mock import patch
+
+import numpy as np
 import pandas as pd
 
 import config
@@ -55,12 +57,25 @@ class Teams(unittest.TestCase):
         self.assertFalse(qa.resolved.iloc[0])
         self.assertTrue(player_identity.relabel_events_to_near_far(self.events, labels).player_side.eq("unknown").all())
 
+    @staticmethod
+    def _ends(near, far):
+        """Changes of ends read from the two shirts seen on each side in every rally."""
+        ids = list(range(1, len(near) + 1))
+        sigs = {r: (np.array(n, float), np.array(f, float)) for r, n, f in zip(ids, near, far)}
+        swaps = player_appearance._team_swaps(sigs, ids, ids)
+        return None if swaps is None else [swaps[r] for r in ids]
+
     def test_partner_shirts_do_not_trigger_end_changes(self):
-        with patch.object(player_appearance, "_colour_swaps") as colours, \
-                patch.object(player_appearance, "net_crossings", return_value=({}, True)):
-            swaps = player_appearance.rally_end_swaps(None, None, self.events, fps=30)
-            colours.assert_not_called()
-            self.assertEqual(swaps, {1: False})
+        """One partner hidden, or the two trading places, is still the same team."""
+        red, blue, white, green = [90, 180, 160], [60, 130, 80], [230, 128, 128], [100, 90, 150]
+        near = [[red, blue], [blue, red], [red], [blue], [blue, red], [red, blue], [blue], [red]]
+        far = [[white, green], [green], [green, white], [white], [white, green], [green], [white], [green, white]]
+        self.assertEqual(self._ends(near, far), [False] * 8)
+        self.assertEqual(self._ends(near + far, far + near), [False] * 8 + [True] * 8)
+
+    def test_teams_in_the_same_shirts_cannot_be_told_apart(self):
+        same = [[[90, 180, 160], [92, 178, 161]]] * 6
+        self.assertIsNone(self._ends(same, same))
 
 
 if __name__ == "__main__":

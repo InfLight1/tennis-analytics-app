@@ -69,9 +69,10 @@ def main():
         import sound_hits
         sound = sound_hits.video_sound_frames(a.sound_video, a.fps or config.TRACKER_FRAME_RATE)
     events = None
-    if a.video and a.match_type == "singles":
+    if a.video:
         import point_finder
-        events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers)
+        events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers,
+                                  doubles=a.match_type == "doubles")
     if events is not None:
         events.to_csv(P["events"], index=False)
         classified = resolved = shot_type.classify_shot_types(events)

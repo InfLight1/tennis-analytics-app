@@ -37,6 +37,9 @@ SKIP_FRAMES = 150            # read on instead of jumping when the next frame is
 WORKERS = 8                  # rallies looked at side by side
 MIN_OUTFIT_DISTANCE = 18.0   # Lab units between the two players' reference colours
 SMOOTH = 2                   # majority over +/-2 rallies
+TEAM_MARGIN_CM = 300         # doubles: this far outside the singles lines is still our court
+TEAM_REF_RALLIES = 4         # doubles: the teams' shirts are learnt from this many rallies
+MIN_TEAM_LEAD = 12.0         # doubles: Lab units by which the right team must fit better
 
 CROSS_MARGIN_CM = 200        # a crossing track is seen this far past the net on both sides
 SIDE_MARGIN_CM = 600         # people further outside the sidelines (other courts) are ignored
@@ -93,6 +96,9 @@ def net_crossings(match_df, events_df, fps=30.0):
 
 def _colour_swaps(video_path, match_df, events_df):
     players = match_df[(match_df["type"] == "player") & match_df["table_x"].notna()]
+    team = config.MATCH_TYPE == "doubles"
+    if team:                               # both partners count, so leave out the people on the next court
+        players = players[players["table_y"].between(-TEAM_MARGIN_CM, config.TABLE_H + TEAM_MARGIN_CM)]
     by_frame = {f: g for f, g in players.groupby("frame")}
     rallies = _rally_spans(events_df)
 
@@ -116,13 +122,14 @@ def _colour_swaps(video_path, match_df, events_df):
                     if not ok:
                         continue
                     for half, side in ((g[g["table_x"] < NET_X], near), (g[g["table_x"] >= NET_X], far)):
-                        if len(half):
-                            r = half.loc[((half["x2"] - half["x1"]) * (half["y2"] - half["y1"])).idxmax()]
+                        area = ((half["x2"] - half["x1"]) * (half["y2"] - half["y1"])).sort_values(ascending=False)
+                        for i in area.index[:2 if team else 1]:
+                            r = half.loc[i]
                             c = _torso_colour(frame, (r["x1"], r["y1"], r["x2"], r["y2"]))
                             if c is not None:
                                 side.append(c)
                 if near and far:
-                    out[int(rid)] = (np.median(near, axis=0), np.median(far, axis=0))
+                    out[int(rid)] = (np.array(near), np.array(far)) if team else (np.median(near, axis=0), np.median(far, axis=0))
         finally:
             cap.release()
         return out
@@ -136,6 +143,8 @@ def _colour_swaps(video_path, match_df, events_df):
     if len(sigs) < 3:
         return None
     ids = sorted(sigs)
+    if team:
+        return _team_swaps(sigs, ids, rallies.index)
     # references: player_1 = near at the start (first few rallies)
     ref1 = np.median([sigs[r][0] for r in ids[:3]], axis=0)
     ref2 = np.median([sigs[r][1] for r in ids[:3]], axis=0)
@@ -143,25 +152,48 @@ def _colour_swaps(video_path, match_df, events_df):
         print(f"[appearance] outfits too similar ({np.linalg.norm(ref1 - ref2):.1f})")
         return None
 
-    raw = {}
+    raw = []
     for r in ids:
         n, f = sigs[r]
         same = np.linalg.norm(n - ref1) + np.linalg.norm(f - ref2)
         flip = np.linalg.norm(n - ref2) + np.linalg.norm(f - ref1)
-        raw[r] = flip < same
-    vals = [raw[r] for r in ids]
+        raw.append(flip < same)
+    swaps = _smoothed(ids, raw, rallies.index)
+    print(f"[appearance] outfit distance {np.linalg.norm(ref1 - ref2):.1f}; "
+          f"player 1 at the far end in {sum(swaps.values())} of {len(swaps)} rallies")
+    return swaps
+
+
+def _smoothed(ids, raw, rally_ids):
+    """{rally_id: swapped}: majority of the neighbours; rallies without a reading inherit the nearest earlier one."""
     swaps = {}
     for i, r in enumerate(ids):
-        win = vals[max(0, i - SMOOTH):i + SMOOTH + 1]
+        win = raw[max(0, i - SMOOTH):i + SMOOTH + 1]
         swaps[r] = sum(win) * 2 > len(win)
-    # rallies without a reading inherit the nearest earlier one
     out, last = {}, False
-    for rid in rallies.index:
+    for rid in rally_ids:
         last = swaps.get(int(rid), last)
         out[int(rid)] = bool(last)
-    print(f"[appearance] outfit distance {np.linalg.norm(ref1 - ref2):.1f}; "
-          f"player 1 at the far end in {sum(out.values())} of {len(out)} rallies")
     return out
+
+
+def _team_swaps(sigs, ids, rally_ids):
+    """Doubles: two shirts on each side. Every shirt is compared with the shirts its side wore in the first rallies."""
+    ref1, ref2 = (np.concatenate([sigs[r][k] for r in ids[:TEAM_REF_RALLIES]]) for k in (0, 1))
+
+    def off(shirts, ref):
+        """How far a side's shirts are from a team's, on average."""
+        d = np.linalg.norm(shirts[:, None] - ref[None], axis=2)
+        return float(np.sort(d, axis=1)[:, :3].mean())
+
+    lead = np.array([off(n, ref2) + off(f, ref1) - off(n, ref1) - off(f, ref2) for n, f in (sigs[r] for r in ids)])
+    sure = float(np.median(np.abs(lead)))              # > 0: the same ends as at the start
+    if sure < MIN_TEAM_LEAD:
+        print(f"[appearance] the teams look too similar ({sure:.1f})")
+        return None
+    swaps = _smoothed(ids, (lead < 0).tolist(), rally_ids)
+    print(f"[appearance] team shirts apart by {sure:.1f}; team 1 at the far end in {sum(swaps.values())} of {len(swaps)} rallies")
+    return swaps
 
 
 def combine(rally_ids, crossings, seen_ok, colour):
@@ -191,9 +223,7 @@ def rally_end_swaps(video_path, match_df, events_df, fps=None):
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         cap.release()
     crossings, seen_ok = net_crossings(match_df, events_df, fps)
-    # The largest box on a side can switch between doubles partners within
-    # the same game. Different shirts cannot establish a change of ends.
-    colour = None if config.MATCH_TYPE == "doubles" else _colour_swaps(video_path, match_df, events_df)
+    colour = _colour_swaps(video_path, match_df, events_df)
     swaps, how = combine(list(_rally_spans(events_df).index), crossings, seen_ok, colour)
     changes = sum(1 for a, b in zip(list(swaps.values())[:-1], list(swaps.values())[1:]) if a != b) if swaps else None
     print(f"[appearance] ends: {how}; crossings {crossings}; changes of ends {changes}")

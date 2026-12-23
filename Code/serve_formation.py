@@ -15,6 +15,8 @@ STILL_FRAMES, STILL_CM = 30, 40        # the near player moves less than this ov
 MIN_FRAMES = 24
 NEAR_X, FAR_X, LATERAL = 180, 1100, 200     # cm: near player this close to the baseline, far player this deep, this far apart
 SAME_POINT_S = 20.0                    # first and second serve come this close together
+PARTNER_MID, PARTNER_CM = 500.0, 150.0  # doubles: the server's partner stands closer to the net than this, the returner's further
+CHANGE_COST = 3.0                      # doubles: evidence needed to say the other end serves now
 FAR_JUMP, NEAR_JUMP = 170, 110         # cm between two frames: the video was cut there
 
 
@@ -87,8 +89,34 @@ def _server_score(near_x, near_off, far_off, far_seen):
     return v / 100.0 + float(np.clip((near_x + 150) / 120.0, -1.0, 1.0))
 
 
+def _team_score(near_gap, far_gap):
+    """Doubles, > 0: the near team serves. The server's partner stands close to the net, the returner's partner further back."""
+    near, far = (0.0 if np.isnan(g) else (PARTNER_MID - g) / PARTNER_CM for g in (near_gap, far_gap))
+    return float(np.clip(near - far, -2.0, 2.0))
+
+
+def _whole_games(scores):
+    """One end serves for a whole game: the most likely run of ends (+1 near, -1 far), given the score of each line-up."""
+    if not scores:
+        return []
+    best, back = np.array([scores[0], -scores[0]]), []
+    for v in scores[1:]:
+        stay, change = best, best[::-1] - CHANGE_COST
+        back.append(change > stay)
+        best = np.maximum(stay, change) + (v, -v)
+    k = int(best.argmax())
+    out = [k]
+    for b in back[::-1]:
+        k = 1 - k if b[k] else k
+        out.append(k)
+    return [1 - 2 * k for k in out[::-1]]
+
+
 def formations(tr, fps=30.0):
-    """[{start, end, side, deuce, point}]: each time the players line up for a serve. Line-ups of one point share `point`."""
+    """[{start, end, side, deuce, point}]: each time the players line up for a serve. Line-ups of one point share `point`.
+    Doubles: tr holds the players furthest back, and "partner" (frames, 2, 2), for the near and the far team how far the
+    partner stands from the net and where across the court."""
+    doubles = "partner" in tr
     n = len(tr["near"])
     if not n:
         return []
@@ -101,7 +129,13 @@ def formations(tr, fps=30.0):
     with np.errstate(invalid="ignore"):
         ok = ((moved(nx) < STILL_CM) & (moved(ny) < STILL_CM) & (nx < NEAR_X) & (nx > -700) & (np.abs(ny - MID) > 40))
         opposite = ((ny - MID) * (fy - MID) < 0) & (np.abs(ny - fy) > LATERAL) & (fx > FAR_X)
-    ok &= np.where(np.isnan(fy), True, opposite)
+        if doubles:                  # partners cover one half each; the two players at the back can be on the same side
+            opposite = np.ones(n, bool)
+            for y, partner in ((ny, tr["partner"][:, 0, 1]), (fy, tr["partner"][:, 1, 1])):
+                opposite &= ~((_steady(partner) - MID) * (y - MID) > 0)
+            ok &= opposite
+        else:
+            ok &= np.where(np.isnan(fy), True, opposite)
     found, f = [], 0
     while f < n:
         if not ok[f]:
@@ -113,9 +147,20 @@ def formations(tr, fps=30.0):
         if g - f + 1 >= MIN_FRAMES:
             s = slice(f, g + 1)
             med = [float(np.nanmedian(a[s])) if (~np.isnan(a[s])).any() else np.nan for a in (nx, ny, fy)]
-            found.append(dict(start=f, end=g, deuce=med[1] > MID, score=_server_score(
-                med[0], med[1] - MID, med[2] - MID, float((~np.isnan(fy[s])).mean()))))
+            if doubles:
+                score = _team_score(*(float(np.nanmedian(a)) if (~np.isnan(a)).any() else np.nan
+                                      for a in tr["partner"][s, :, 0].T))
+            else:
+                score = _server_score(med[0], med[1] - MID, med[2] - MID, float((~np.isnan(fy[s])).mean()))
+            found.append(dict(start=f, end=g, deuce=med[1] > MID, far_y=med[2], score=score))
         f = g + 1
+    if doubles:
+        if not any(s["score"] for s in found):           # no partner in sight all match: nothing says who serves
+            return []
+        for s, v in zip(found, _whole_games([s["score"] for s in found])):
+            s["score"] = v
+            if v < 0 and not np.isnan(s["far_y"]):       # the server says deuce or ad: both returners may stand back
+                s["deuce"] = s["far_y"] < MID
     points = []
     for s in found:
         s["side"] = "near" if s["score"] > 0 else "far"
