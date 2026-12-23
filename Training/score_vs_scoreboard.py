@@ -24,6 +24,7 @@ APP_FPS = 30                            # the app's runs are rewritten at 30 fps
 NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0,
                  "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0,      # scoreboard row on the near side at the first point (checked by eye)
+                 "5fTw6ytQS60": 0, "7xlUkHCd-gU": 1, "bls_gnuo6bQ": 0, "Nt-0qipdSfk": 0, "y5mLcMDKhA": 1,
                  "lTyVR5LnRr8": 1, "JjTnY3O61Jw": 1}         # ... and by who served (57 of 66 and 32 of 51 agree)
 
 

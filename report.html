@@ -921,7 +921,7 @@ function sureHtml(idp) {
   const m = profile.match || {};
   const details = [
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
-    m.type === "doubles" && "Each side represents a team. Doubles is less reliable than singles: on the half of a doubles match kept for testing, the app named the right winner for 56 of 91 points (62%). The calls it didn't mark unsure were right 41 of 52 times (79%), so check the unsure ones first.",
+    m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed almost half of the points and named the right winner for 53 of 177 (30%). When it did name a winner, it was right 53 of 89 times (60%), so check every call.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
     "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). Check the clips before acting on a fix."
   ].filter(Boolean);

@@ -109,6 +109,7 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--doubles", action="store_true")
     ap.add_argument("--after-point", type=int, default=0, help="score only the points after this one (a held-back part)")
+    ap.add_argument("--until-point", type=int, help="look at and score only the points up to this one (the other part is held back)")
     ap.add_argument("--waiting", action="store_true", help=f"hold the players still for {WAIT_S:.0f} s before each clip (see WAIT_S)")
     a = ap.parse_args()
     config.MATCH_TYPE = "doubles" if a.doubles else "singles"
@@ -119,6 +120,10 @@ def main():
     boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
     balls, people = (camera_steady.steady(d, *path, FPS, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
     steadied = people
+    if a.until_point:
+        truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
+        end = truth.time_s[truth.point == a.until_point].iloc[0] * FPS + 1
+        balls, people = (d[d.frame <= end] for d in (balls, people))
     court = np.load(folder / "image_to_court_1080p.npy")
     cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * FPS).abs() <= 1])
 
@@ -137,7 +142,9 @@ def main():
         out[k] = unpaused(out[k])
     print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each{', players held still before it' if a.waiting else ''}")
     df = score_vs_scoreboard.evaluate(a.vid, events, out)
-    score_vs_scoreboard.report(a.vid, df[df.point > a.after_point])
+    df = df[df.point.between(a.after_point + 1, a.until_point or df.point.max())]
+    df.to_csv(a.run / "points_with_pauses.csv", index=False)
+    score_vs_scoreboard.report(a.vid, df)
     if swaps:
         print("  right ends  %d/%d" % ends_right(a.vid, out, swaps, a.after_point))
 
