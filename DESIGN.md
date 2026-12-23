@@ -25,7 +25,7 @@ New match opens directly on the input step, with a companion filming guide and s
 | `--ink` / `--ink-2` / `--ink-3` | #0F1A14 / #47534D / #5F6A64 | #EEF2EF / #B3BDB8 / #8F9A95 | text |
 | `--ball` | #C6DA2C | same | main action (Record, start), "ahead", won pips, ball dot. Text on it is always #0F1A14 |
 | `--ball-soft` | #EFF5C8 | #2A3214 | "Try this" boxes |
-| `--lost` / `--lost-soft` | #C2412F / #FBE5E1 | #F2836F / #3A221E | points lost only |
+| `--lost` / `--lost-soft` | #C2412F / #FBE5E1 | #F2836F / #3A221E | points lost only (the bar's seven parts: `--lost-1` to `--lost-7`) |
 | `--night` | #0F1A14 | #000000 | the dark "New match" tile, #1 FIX tag |
 | `--line-2` | #C3CBCF | #41494E | stronger borders, input edges |
 | `--ball-deep` | #5C7300 | #C6DA2C | ball colour as text on light tiles |

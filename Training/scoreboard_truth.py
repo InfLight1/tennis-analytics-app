@@ -1,7 +1,8 @@
 """Point winners from a video's on-screen scoreboard, so a match can be scored with no hand labels.
 
 Works on the two-row overlays in the SCOREBOARD videos (video_splits.py): name, serve dot, one game digit per
-set, then the points, either in a white box or as plain white digits (SwingVision's board, PLAIN). Every half second the board is read by matching each glyph against
+set, then the points, either in a white box, as plain white digits (SwingVision's board, PLAIN) or white on dark
+next to a yellow games box (BOXED). Every half second the board is read by matching each glyph against
 labeled templates (Training/scoreboard_templates/<label>__<n>.png). A glyph that matches nothing is saved to
 Training/scoreboard_templates/_unknown/ for labeling (rename the file to "<label>__<n>.png" and move it up);
 rerun until none are left. Each stable change of the score is one point: the row whose score went up won it.
@@ -25,10 +26,22 @@ OUT = ROOT / "Training" / "score_truth"
 BOARD = (0, 880, 760, 1070)        # x0, y0, x1, y1 in 1920x1080 frame pixels
 ROWS = ((905, 980), (982, 1057))   # top and bottom row bands (same frame pixels)
 MOVED_UP = {"VmAJb-1wqdE": 880}    # videos with the same board in the top corner: pixels higher
-PLAIN = {"Zi5lvqmDCoM_s1"}        # videos with SwingVision's board: white text on a dark panel, top left
+# Videos with SwingVision's board (white text on a dark panel, top left): where its rows, its serve dot and its
+# digits sit, and how tall a digit is. The panel grows with the names, so each video has its own.
+PLAIN = {"Zi5lvqmDCoM_s1": dict(rows=((25, 95), (108, 175)), dot=(220, 246), digits=280, tall=(24, 45), levels=(170,), gap=4,
+                                any_points=True),
+         "5fTw6ytQS60": dict(rows=((28, 84), (90, 148)), dot=(296, 322), digits=360, tall=(20, 40)),
+         "lTyVR5LnRr8": dict(rows=((22, 64), (70, 110)), dot=(336, 362), digits=376, tall=(16, 34)),
+         "JjTnY3O61Jw": dict(rows=((24, 74), (80, 130)), dot=(314, 342), digits=366, tall=(18, 38)),
+         "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(16, 34))}
+# Boards with a yellow games box and white points beside it: rows, serve dot (white, or black off the panel),
+# games box and points box.
+BOXED = {"y5mLcMDKhA": dict(rows=((776, 838), (854, 918)), dot=(180, 205), games=(541, 604), points=(612, 706)),
+         "bls_gnuo6bQ": dict(rows=((853, 917), (937, 999)), dot=(38, 74), games=(407, 470), points=(478, 572)),
+         "Nt-0qipdSfk": dict(rows=((909, 954), (967, 1011)), dot=(14, 38), games=(281, 320), points=(325, 384),
+                             white_games=True, black_dot=True)}
 CLIP_TAIL_S = 2.0                  # its score changes this long before each point's clip ends
-PLAIN_BOARD = (0, 10, 480, 185)
-PLAIN_ROWS = ((25, 95), (108, 175))
+PLAIN_BOARD = (0, 10, 600, 185)
 DIGIT_X0 = 440                     # game digits sit right of the names and the serve dot
 GLYPH = (24, 40)                   # w, h of a normalized glyph
 MATCH_MAX = 0.12                   # mean pixel disagreement allowed for a template match
@@ -96,39 +109,73 @@ def read_row(img, hsv, band, tpl, unknown):
     return games, pts, dot
 
 
-def read_plain_row(img, hsv, band, tpl, unknown):
-    """read_row for SwingVision's board. Its digits get their own templates, one per digit ("sv0" to "sv7" so far)."""
-    y0, y1 = band[0] - PLAIN_BOARD[1], band[1] - PLAIN_BOARD[1]
-    if hsv[8:14, 60:340, 2].mean() > 80:                # no dark panel
-        return None
-    white = ((hsv[y0:y1, :, 2] > 170) & (hsv[y0:y1, :, 1] < 60)).astype(np.uint8)
-    n, lab, stats, _ = cv2.connectedComponentsWithStats(white)
-    dot = any(220 <= x and x + w <= 246 and 5 <= w <= 14 and 5 <= h <= 14 for x, _, w, h, _ in stats[1:])
+def digits_in(mask, tall, tpl, unknown, x0=0, gap=2.2):
+    """Numbers (as strings) made of the glyphs in a mask, left to right, or None when a glyph has no template."""
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
     numbers, right = [], -99
-    for x, i in sorted((q[0], i) for i, q in enumerate(stats) if i and q[0] > 280 and 24 < q[3] < 45):
+    for x, i in sorted((q[0], i) for i, q in enumerate(stats) if i and q[0] > x0 and tall[0] < q[3] < tall[1]):
+        if numbers and x - right > gap * stats[i][3]:    # past the end of the panel
+            break
         d = read_glyph(norm(lab == i), tpl, unknown)
         if d is None:
             return None
-        if x - right < 14:
+        if x - right < 0.45 * stats[i][3]:
             numbers[-1] += d[2:]
         else:
             numbers.append(d[2:])
         right = x + stats[i][2]
-    return (numbers[:-1], numbers[-1], dot) if len(numbers) > 1 else None
+    return numbers
 
 
-def sample(video, step, up=0, plain=False):
+def read_plain_row(img, hsv, board, row, tpl, unknown):
+    """read_row for SwingVision's board. Its digits get their own templates, one per digit ("sv0" to "sv9")."""
+    y0, y1 = (y - PLAIN_BOARD[1] for y in board["rows"][row])
+    if hsv[8:14, 60:340, 2].mean() > 110:               # no dark panel
+        return None
+    d0, d1 = board["dot"]
+    for level in board.get("levels", (170, 150, 135, 195)):                  # thin strokes fade when a bright sky shows through the panel
+        white = ((hsv[y0:y1, :, 2] > level) & (hsv[y0:y1, :, 1] < 60)).astype(np.uint8)
+        numbers = digits_in(white, board["tall"], tpl, unknown, board["digits"], board.get("gap", 2.2))
+        if not numbers or len(numbers) < 2:
+            continue
+        points = numbers[-1].replace("AD", "A")
+        if points in POINTS or numbers[-2] == "6" and points.isdigit() or board.get("any_points"):   # not "5" for 15
+            dot = any(d0 <= x and x + w <= d1 and 3 <= w <= 14 and 3 <= h <= 14
+                      for x, _, w, h, _ in cv2.connectedComponentsWithStats(white)[2][1:])
+            return numbers[:-1], points, dot
+    return None
+
+
+def read_boxed_row(img, hsv, board, row, tpl, unknown):
+    """read_row for the board with a yellow games box ("bx0" to "bx9")."""
+    y0, y1 = board["rows"][row]
+    (g0, g1), (p0, p1), (d0, d1) = board["games"], board["points"], board["dot"]
+    box = hsv[y0:y1, g0:g1]
+    if ((box[..., 0] > 15) & (box[..., 0] < 32) & (box[..., 1] > 150)).mean() < 0.3:
+        return None
+    white = (hsv[..., 2] > 170) & (hsv[..., 1] < 70)
+    tall = (0.35 * (y1 - y0), 0.95 * (y1 - y0))
+    games = digits_in(white[y0:y1, g0:g1] if board.get("white_games") else box[..., 2] < 110, tall, tpl, unknown)
+    points = digits_in(white[y0:y1, p0:p1], tall, tpl, unknown)
+    if not games or not points:
+        return None
+    dot = ((hsv[y0:y1, d0:d1, 2] < 60) if board.get("black_dot") else white[y0:y1, d0:d1]).sum() > 20
+    return ["".join(games)], "".join(points).replace("AD", "A"), bool(dot)
+
+
+def sample(video, step, vid):
     """ffmpeg decodes once and hands over only the board area, every step seconds (seeking 4K is too slow)."""
-    x0, y0, x1, y1 = PLAIN_BOARD if plain else BOARD
-    read, bands = (read_plain_row, PLAIN_ROWS) if plain else (read_row, ROWS)
+    board, font = PLAIN.get(vid) or BOXED.get(vid), "sv" if vid in PLAIN else "bx" if vid in BOXED else ""
+    x0, y0, x1, y1 = PLAIN_BOARD if vid in PLAIN else (0, 0, 760, 1080) if vid in BOXED else BOARD
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     cap.release()
     w, h = x1 - x0, y1 - y0
     proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-an", "-vf",
-                             f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{x0}:{y0 - up}",
+                             f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{x0}:{y0 - MOVED_UP.get(vid, 0)}",
                              "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
-    tpl = [t for t in load_templates() if t[0].startswith("sv") == plain]
+    tpl = [t for t in load_templates() if (t[0][:2] if t[0][:2] in ("sv", "bx") else "") == font]
+    read = read_plain_row if vid in PLAIN else read_boxed_row
     unknown, rows, i = [], [], 0
     while True:
         buf = proc.stdout.read(w * h * 3)
@@ -136,7 +183,10 @@ def sample(video, step, up=0, plain=False):
             break
         img = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-        top, bot = (read(img, hsv, b, tpl, unknown) for b in bands)
+        if board:
+            top, bot = (read(img, hsv, board, r, tpl, unknown) for r in (0, 1))
+        else:
+            top, bot = (read_row(img, hsv, b, tpl, unknown) for b in ROWS)
         rows.append((int(round(i * step * fps)), top, bot))
         i += 1
     proc.wait()
@@ -193,12 +243,12 @@ def main():
     ap.add_argument("--step", type=float, default=0.5)
     a = ap.parse_args()
     video = a.video or glob.glob(str(ROOT / "Training" / "*" / f"{a.vid}*.mp4"))[0]
-    fps, rows, unknown = sample(video, a.step, MOVED_UP.get(a.vid, 0), a.vid in PLAIN)
+    fps, rows, unknown = sample(video, a.step, a.vid)
     if unknown:
         d = TPL / "_unknown"
         d.mkdir(parents=True, exist_ok=True)
         for i, g in enumerate(unknown):
-            cv2.imwrite(str(d / f"{a.vid}_{i:03d}.png"), g.astype(np.uint8) * 255)
+            cv2.imwrite(str(d / f"{'sv' if a.vid in PLAIN else 'bx' if a.vid in BOXED else ''}{a.vid}_{i:03d}.png"), g.astype(np.uint8) * 255)
         print(f"{len(unknown)} unknown glyphs saved to {d}; label them and rerun")
     states = [(f, state_of(t, b)) for f, t, b in rows]
     stable, last, run = [], None, []

@@ -48,6 +48,13 @@ PLAYERS = ("player_1", "player_2")
 MIN_OCCURRENCES = 2
 MIN_SAMPLE = 4
 TOP_N = 3
+RETURN_SHOTS = 2            # a point the receiver lost within this many shots ended on the return
+OUT_OF_REACH_CM = 300.0     # a ball passing this far from the player's last contact is lost twice as often as a closer one
+SPOT_KNOWN_CM = 200.0       # a landing spot less certain than this (one sigma) can't tell how far away the ball was
+FIXES = 2                   # version of the fix list; a saved report made with an older one is counted again (point_review)
+OUT_OF = {"double_faults": "service points", "serve_points": "service points", "missed_returns": "return points",
+          "return_points": "return points", "first_serve_pct": "first serves", "rally_short": "short points",
+          "rally_long": "long rallies"}      # what a pattern is counted out of, when not all points lost or won
 
 ERROR_WORDS = {"net": "into the net", "long": "long (past the baseline)",
                "wide": "wide (outside the sideline)", "unclassified": "out (direction unclear)"}
@@ -91,6 +98,34 @@ def _hitter_depths(events, match_df, side_maps):
     return out
 
 
+def _beaten_by(events, doubles=False):
+    """{rally_id: "opponent_at_net" | "out_of_position"}: what made the last shot hard to get back, when the tracking
+    shows it. At the net: hit from inside the service line. Out of position: it passed the other player's baseline
+    far from where they last hit (singles only: in doubles the partner covers that ground)."""
+    out = {}
+    for rid, g in events.groupby("rally_id"):
+        hits = g[(g["event_type"] == "hit") & g["player_side"].isin(["near", "far"]) & g["table_x"].notna()]
+        if len(hits) < 2:
+            continue
+        shot = hits.iloc[-1]
+        depth = shot.table_x if shot.player_side == "near" else COURT_W - shot.table_x
+        if depth >= SERVICE_LINE:
+            out[int(rid)] = "opponent_at_net"
+            continue
+        mine = hits[hits["player_side"] != shot.player_side]
+        lands = g[(g["event_type"] == "bounce") & (g["frame"] > shot.frame) & g["table_x"].notna()]
+        if doubles or not len(mine) or not len(lands):
+            continue
+        land = lands.iloc[0]
+        if max(land.get("sigma_x", 0.0), land.get("sigma_y", 0.0)) > SPOT_KNOWN_CM:
+            continue
+        to_baseline = land.table_x if shot.player_side == "far" else COURT_W - land.table_x
+        drift = (land.table_y - shot.table_y) / max(abs(land.table_x - shot.table_x), 100.0)
+        if abs(land.table_y + drift * max(to_baseline, 0.0) - mine.iloc[-1].table_y) >= OUT_OF_REACH_CM:
+            out[int(rid)] = "out_of_position"
+    return out
+
+
 def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=None):
     """events_df: rally_events_resolved.csv (player_side near/far). Returns
     a JSON-ready dict: {"match": {...}, "coverage": {...}, "players": {...}}.
@@ -98,6 +133,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     (seconds into the video where each of its points starts)."""
     events = events_df.sort_values(["rally_id", "frame"]).reset_index(drop=True)
     seen = rally_outcomes.as_seen(events, fps or config.TRACKER_FRAME_RATE, end_swaps)
+    seen["beaten_by"] = seen["rally_id"].map(_beaten_by(events, config.MATCH_TYPE == "doubles"))
     outcomes = score_reader.correct(seen) if "point" in seen else seen
     per_point, score = scoring.score_match_near_far(outcomes, end_swaps)
     side_maps = _player_maps(per_point)
@@ -123,7 +159,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
-        fields += [c for c in ("point", "unsure", "deuce", "swapped") if c in seen]
+        fields += [c for c in ("point", "unsure", "deuce", "swapped", "beaten_by") if c in seen]
         attempts = seen[fields].astype(object).where(seen[fields].notna(), None)
         result["_review_basis"] = {
             "fps": float(fps), "attempts": attempts.to_dict("records"),
@@ -156,6 +192,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "winner": m.get(o.winner) if rid in scored else None,
             "loser": m.get(o.loser) if rid in scored else None,
             "shots": int(o.n_hits),
+            "beaten_by": getattr(o, "beaten_by", None),
             "manual": getattr(o, "manual", ""),
             "unsure": bool(getattr(o, "unsure", False)),
             "chance": getattr(o, "chance", None),
@@ -170,6 +207,9 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
     points = R[R["winner"].isin(PLAYERS) & R["loser"].isin(PLAYERS)].copy()
     first_faults = R[R["reason"] == "first_serve_fault"]
     unconfirmed = R[R["reason"] == "serve_fault_unconfirmed"]
+    # A point's last piece only shows its return if it also holds the serve (no rally piece came before it).
+    resumed = set(outcomes.loc[outcomes.reason == "continued", "point"]) if "point" in outcomes else set()
+    mid_point = set(outcomes.loc[outcomes.point.isin(resumed), "rally_id"]) if resumed else set()
 
     def bucket(n):
         return "short" if n <= SHORT_MAX else "long" if n >= LONG_MIN else "medium"
@@ -181,6 +221,8 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
     points["ace"] = (points.manual == "ace") | (
         (points.manual == "") & (points["reason"] == "opponent_no_return") & (points["shots"] == 1)
         & (points["winner"] == points["server"]))
+    points["missed_return"] = ((points["loser"] == points["receiver"]) & (points["shots"] <= RETURN_SHOTS)
+                               & ~points.rally_id.isin(mid_point))
 
     # Every detected serve (not just decided points), in player terms.
     SA["player"] = [side_maps.get(int(r), {}).get(sv) for r, sv in zip(SA["rally_id"], SA["server"])]
@@ -196,11 +238,14 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         first_serves = len(served)
         second_serve_pts = served[served["second_serve"]]
 
-        own_errors = lost[(lost["reason"] == "opponent_error") & ~lost["double_fault"]]
+        missed_returns = lost[lost["missed_return"]]
+        own_errors = lost[(lost["reason"] == "opponent_error") & ~lost["double_fault"] & ~lost["missed_return"]]
         err_by_type = own_errors["error_type"].fillna("unclassified").value_counts().to_dict()
         winners = won[(won["reason"] == "opponent_no_return") & ~won["ace"]]
         opp_errors = won[(won["reason"] == "opponent_error") & ~won["double_fault"]]
-        beaten = lost[lost["reason"] == "opponent_no_return"]
+        beaten = lost[(lost["reason"] == "opponent_no_return") & ~lost["missed_return"]]
+
+        beaten_by = {k: beaten[beaten["beaten_by"] == k] for k in ("opponent_at_net", "out_of_position")}
 
         mix = tracking[p]["shot_mix"]
         rally_shots = sum(v for k, v in mix.items() if k != "serve")
@@ -216,7 +261,9 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
                        "opponent_double_faults": int(won["double_fault"].sum())},
             "lost_by": {"own_errors": {k: int(v) for k, v in err_by_type.items()},
                         "double_faults": int(lost["double_fault"].sum()),
-                        "opponent_winners": int(len(beaten))},
+                        "missed_returns": int(len(missed_returns)),
+                        "opponent_winners": int(len(beaten)),       # all of them; beaten_by: the ones with a known cause
+                        "beaten_by": {k: int(len(v)) for k, v in beaten_by.items()} if "beaten_by" in outcomes else None},
             "serve": {
                 # counted over EVERY tracked serve (rally_outcomes.serve_attempts)
                 "serves_tracked": int(len(my_sa)),
@@ -274,7 +321,8 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             weak_rows = {
                 **{f"errors_{k}": own_errors[own_errors["error_type"].fillna("unclassified") == k] for k in err_by_type},
                 "double_faults": lost[lost["double_fault"]],
-                "opponent_winners": beaten,
+                "missed_returns": missed_returns,
+                "opponent_winners": beaten[~beaten["beaten_by"].isin(beaten_by)], **beaten_by,
                 "first_serve_pct": first_fault_rows,
                 "serve_points": served[served["loser"] == p],
                 "rally_short": bucket_lost["short"], "rally_long": bucket_lost["long"],
@@ -323,7 +371,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
                   "match_winner": score.get("match_winner")},
         "points_scored": int(score.get("rallies_scored", 0)),
     }
-    out = {"match": match, "coverage": coverage, "players": players,
+    out = {"fixes": FIXES, "match": match, "coverage": coverage, "players": players,
             "min_sample": {"occurrences": MIN_OCCURRENCES, "chances": MIN_SAMPLE}}
     if fps:
         out["points"] = _points_timeline(per_point, side_maps, rally_start, rally_end, fps)
@@ -404,17 +452,23 @@ def _points_timeline(per_point, side_maps, rally_start, rally_end, fps):
     return out
 
 
+def out_of(pid, kind):
+    """What a pattern's chances are, so "10 of 48" can say of what."""
+    return OUT_OF.get(pid) or ("points lost" if kind == "weakness" else "points won")
+
+
 def _pattern(pid, kind, tier, title, detail, points, occurrences, chances):
     confident = occurrences >= MIN_OCCURRENCES and chances >= MIN_SAMPLE
     return {"id": pid, "kind": kind, "tier": tier, "title": title, "detail": detail,
             "points": int(points), "occurrences": int(occurrences), "chances": int(chances),
+            "out_of": out_of(pid, kind),
             "low_sample": not confident}
 
 
 def _patterns(s):
     """Two tiers.
     headline: categories that PARTITION the player's lost points (own
-      errors by type, double faults, opponent winners) and won points
+      errors by type, double faults, missed returns, opponent winners) and won points
       (winners, aces, opponent errors). They never double-count, so the
       ranking honestly answers "what cost / won this player the most points"
       and the points add up to the total.
@@ -436,10 +490,25 @@ def _patterns(s):
         W.append(_pattern("double_faults", "weakness", "headline", "Double faults",
                           f"{sv['double_faults']} double faults in {sv['points_served']} service points{fs}.",
                           sv["double_faults"], sv["double_faults"], sv["points_served"]))
-    if s["lost_by"]["opponent_winners"]:
-        n = s["lost_by"]["opponent_winners"]
+    if s["lost_by"]["missed_returns"]:
+        n, k = s["lost_by"]["missed_returns"], rt["return_points"]
+        W.append(_pattern("missed_returns", "weakness", "headline", "Missed returns",
+                          f"{n} of {k} points on return were over before the rally started: the serve didn't come back in.",
+                          n, n, k))
+    known = s["lost_by"]["beaten_by"] or {}              # None: a report from before this was worked out
+    if known.get("opponent_at_net"):
+        n = known["opponent_at_net"]
+        W.append(_pattern("opponent_at_net", "weakness", "headline", "Opponent finishing at the net",
+                          f"{n} of {lost} points lost were put away by the opponent from inside the service line.", n, n, lost))
+    if known.get("out_of_position"):
+        n = known["out_of_position"]
+        W.append(_pattern("out_of_position", "weakness", "headline", "Caught too far from the ball",
+                          f"{n} of {lost} points lost were shots that went {OUT_OF_REACH_CM / 100:.0f} m or more from where "
+                          "they had just hit, and they didn't get there.", n, n, lost))
+    if s["lost_by"]["opponent_winners"] > sum(known.values()):
+        n = s["lost_by"]["opponent_winners"] - sum(known.values())
         W.append(_pattern("opponent_winners", "weakness", "headline", "Beaten by shots they couldn't return",
-                          f"{n} of {lost} points lost were opponent shots they didn't get back.", n, n, lost))
+                          f"{n} of {lost} points lost were opponent shots in a rally that they didn't get back.", n, n, lost))
 
     # ---- headline strengths (partition of points won) ---------------------
     wb = s["won_by"]

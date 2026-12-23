@@ -26,6 +26,7 @@ from evaluate_rally_outcomes import _labels
 SLOTS = ("player_1", "player_2")
 ENDINGS = {"winner": "opponent_winners", "net": "errors_net", "double_fault": "double_faults",
            "long": "errors_long", "wide": "errors_wide"}
+BEATEN = ("opponent_at_net", "out_of_position", "opponent_winners")     # the report says why, a point label only "winner"
 
 
 def human_counts(truth, target):
@@ -47,12 +48,13 @@ def human_counts(truth, target):
         side = "near" if p.near_player == target else "far"
         served += int(p.server == side)
         if p.winner != side:
-            counts[ENDINGS[p.ending]] += 1
+            on_return = p.server != side and (p.ending_shot == "return" or p.ending_shot == "serve" and p.ending == "winner")
+            counts["missed_returns" if on_return else ENDINGS[p.ending]] += 1
     # The published sample rules require 2 occurrences and 4 opportunities.
-    # A double fault has service points as opportunities, other fixes use losses.
+    # A double fault has service points as opportunities, a missed return the points on return, other fixes use losses.
     losses = sum(counts.values())
     eligible = {k: n for k, n in counts.items()
-                if n >= 2 and (served if k == "double_faults" else losses) >= 4}
+                if n >= 2 and {"double_faults": served, "missed_returns": len(pts) - served}.get(k, losses) >= 4}
     leaders = sorted(k for k, n in eligible.items() if n == max(eligible.values()))
     return counts, leaders
 
@@ -62,10 +64,14 @@ def compare(truth, profile, target):
         raise ValueError("Partial recordings cannot validate a full report")
     counts, leaders = human_counts(truth, target)
     patterns = profile["players"][target]["weaknesses"]
-    ranked = sorted((x for x in patterns if x.get("top") and x.get("tier") == "headline"),
-                    key=lambda x: x["rank"])
-    predicted = [x["id"] for x in ranked if x["points"] == ranked[0]["points"]]
-    errors = {x["id"]: int(x["points"]) - counts[x["id"]] for x in ranked}
+    ranked = sorted((x for x in patterns if x.get("tier") == "headline" and (x.get("top") or x["id"] in BEATEN)),
+                    key=lambda x: x.get("rank", len(patterns)))
+    points = Counter()
+    for x in ranked:
+        points["opponent_winners" if x["id"] in BEATEN else x["id"]] += int(x["points"])
+    known = {k: n for k, n in points.items() if k != "errors_unclassified"} or points      # it ranks last in a report too
+    predicted = [k for k, n in known.items() if n == max(known.values())]
+    errors = {k: n - counts[k] for k, n in points.items()}
     return {"truth_top": leaders, "report_top": predicted,
             "top_ok": bool(leaders) and leaders == sorted(predicted),
             "count_errors": errors, "within_two": sum(abs(x) <= 2 for x in errors.values()),

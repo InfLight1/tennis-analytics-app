@@ -65,10 +65,15 @@ def change(profile, edits, rally_id, decision):
     return updated
 
 
-def project(base, edits):
-    """Rebuild scores, patterns and timestamps from the same frozen player ends."""
+def project(base, edits, recount=True):
+    """Rebuild scores, patterns and timestamps from the same frozen player ends. recount: also when nothing was edited
+    but the report was saved before the fix list changed, so fixes compare fairly from match to match."""
     original = {k: v for k, v in base.items() if k != "_review_basis"}
-    if not edits:
+    for player in original.get("players", {}).values():
+        for p in player.get("weaknesses", []) + player.get("strengths", []):
+            p.setdefault("out_of", player_profile.out_of(p["id"], p.get("kind")))      # reports from before this was saved
+    outdated = recount and base.get("_review_basis") and base.get("fixes") != player_profile.FIXES
+    if not edits and not outdated:
         return original
     basis = base["_review_basis"]
     near = basis["near"]
@@ -85,6 +90,9 @@ def project(base, edits):
             reason = {"first_fault": "first_serve_fault", "no_point": "between_points",
                       "winner": "opponent_no_return", "ace": "opponent_no_return"}.get(ending, "opponent_error")
             error = "unclassified" if ending == "out" else ending if ending in ("net", "wide", "long") else None
+            hitter = row["winner"] if row["reason"] == "opponent_no_return" else row["loser"]
+            if "beaten_by" in row and sides.get(winner) != hitter:
+                row["beaten_by"] = None          # it describes the last shot the app saw, and that was not the winning one
             row.update(manual=ending, reason=reason, server=sides.get(edit["server"]),
                        winner=sides.get(winner), loser=sides.get(loser), error_type=error,
                        serve_fault=ending in ("first_fault", "double_fault"))
@@ -110,8 +118,9 @@ def project(base, edits):
     result["match"] = {**base["match"], **result["match"]}
     if base["match"].get("partial"):
         result["coverage"]["notes"].insert(0, "Only the readable portion of this recording is included.")
-    result["coverage"]["automatic_decided"] = base["coverage"]["points_decided"]
-    result["coverage"]["automatic_possible"] = base["coverage"]["possible_points"]
-    result["coverage"]["notes"].insert(0, f"This report includes {len(edits)} reviewed clip{'s' if len(edits) != 1 else ''}. "
-                                         "Shot tracking and player positions are unchanged.")
+    if edits:
+        result["coverage"]["automatic_decided"] = base["coverage"]["points_decided"]
+        result["coverage"]["automatic_possible"] = base["coverage"]["possible_points"]
+        result["coverage"]["notes"].insert(0, f"This report includes {len(edits)} reviewed clip{'s' if len(edits) != 1 else ''}. "
+                                             "Shot tracking and player positions are unchanged.")
     return result

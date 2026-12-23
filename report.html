@@ -417,6 +417,7 @@ body.watching:not(.reviewing) .poster{display:none}
 .call-quick .btn{flex-direction:column;gap:0;min-width:0;min-height:58px;padding:var(--space-2);line-height:1.25}
 .call-quick .nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .call-quick small{font-weight:500;color:var(--ink-2)}
+.call-quick .none{grid-column:1 / -1;min-height:44px}
 .call-more{margin-top:var(--space-3)}
 .call-more summary{min-height:44px;display:flex;align-items:center;gap:var(--space-1);cursor:pointer;font-weight:600;font-size:var(--text-sm)}
 .call-feedback:not(:empty){padding:var(--space-3);margin-bottom:var(--space-3);border-left:4px solid var(--grass);background:var(--tint-court)}
@@ -723,7 +724,8 @@ function matchLine(P, ids) {
   if (m.length_s) bits.push(`<b>${Math.max(1, Math.round(m.length_s / 60))} min</b> of video`);
   const c = DATA.coverage, found = possiblePoints(c);
   if (m.partial) bits.unshift("<b>Partial recording</b>");
-  bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called${profile.review?.reviewed?.length ? " after review" : ""}</a>`);
+  const toCheck = JOB ? reviewGroup("unsure")?.rows.length : 0;
+  bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called${toCheck ? `, ${toCheck} to check` : profile.review?.reviewed?.length ? " after review" : ""}</a>`);
   return bits.join(" · ");
 }
 
@@ -829,7 +831,8 @@ function renderCallPanel() {
   const oneTap = editable && group.id !== "reviewed" && row.server && row.winner && FLIPPED[row.ending];
   panel.innerHTML = `${oneTap ? `<p class="call-ask" id="callAsk">Who won this point?</p>
     <div class="call-quick" role="group" aria-labelledby="callAsk">${["player_1", "player_2"].map(id =>
-      `<button type="button" class="btn btn--line" data-win="${id}"><span class="nm">${esc(DATA.players[id].name)}</span>${id === row.winner ? "<small>App’s call</small>" : ""}</button>`).join("")}</div>` : ""}
+      `<button type="button" class="btn btn--line" data-win="${id}"><span class="nm">${esc(DATA.players[id].name)}</span>${id === row.winner ? "<small>App’s call</small>" : ""}</button>`).join("")}
+      <button type="button" class="btn btn--line none" id="callNone">Not a point</button></div>` : ""}
     <label>Jump to a clip<select id="callJump">${clips}</select></label>
     ${editable ? `${oneTap ? `<details class="call-more"><summary>Change the server or how it ended ${CHEV}</summary>` : ""}<form id="callForm">
       <div class="call-fields">
@@ -846,6 +849,7 @@ function renderCallPanel() {
   if (!editable) return;
   panel.querySelectorAll("[data-win]").forEach(b => b.onclick = () => saveCall(row, {server: row.server, winner: b.dataset.win,
     ending: b.dataset.win === row.winner ? row.ending : FLIPPED[row.ending]}, true));
+  if ($("callNone")) $("callNone").onclick = () => saveCall(row, {server: null, winner: null, ending: "no_point"}, true);
   const server = $("callServer"), ending = $("callEnding"), winner = $("callWinner");
   function sync() {
     const type = ending.value;
@@ -1086,7 +1090,7 @@ function courtHtml(pl) {
   const strip = n1 ? `<section class="tile strip tone-clay" aria-label="${label}">
       <div class="tag">${label === "Your #1 fix" ? "<small>YOUR</small>#1 FIX" : `<small>${label}</small>`}</div>
       <div class="what"><h2 class="h-l">${esc(you(headlineOf(n1)))}</h2><p>${esc(you(n1.detail))}</p></div>
-      <div class="count"><span class="board-num">${n1.points}<small>${n1.chances ? `of ${n1.chances} ` : ""}points lost</small></span>${pips(n1.points, n1.chances, "lost")}</div>
+      <div class="count"><span class="board-num">${n1.points}<small>${n1.chances ? `of ${n1.chances} ${esc(n1.out_of || "points lost")}` : "points lost"}</small></span>${pips(n1.points, n1.chances, "lost")}</div>
     </section>` : `<section class="tile strip tone-clay"><div class="tag"><small>YOUR</small>#1 FIX</div><div class="what"><h2 class="h-l">Nothing to rank yet</h2><p>Not enough tracked points to pick a fix.</p></div></section>`;
   const watch = moments.length ? `<section class="tile g-video tone-hard" aria-labelledby="wH">
       <div class="vhead"><h2 class="h-m" id="wH">Watch the ${moments.length === 1 ? "point" : `${moments.length} points`}</h2><span class="muted">Tap a time to jump there</span></div>
@@ -1098,7 +1102,7 @@ function courtHtml(pl) {
   const fixTile = top.length ? `<section class="tile g-fixes tone-clay" id="fixes" aria-labelledby="fxH"><h2 class="h-m" id="fxH" style="margin-bottom:6px">Top ${top.length === 1 ? "fix" : `${top.length} fixes`}</h2>
       <ol class="fixes">${top.map(fixRow).join("")}</ol></section>` : "";
   const kpi = (p) => `<div class="tile kpi tone-grass"><h3>${esc(you(headlineOf(p)))}</h3>${p.points
-    ? `<span class="board-num">${p.points}<small>${p.chances ? `of ${p.chances} ` : ""}points won</small></span>${pips(p.points, p.chances, "won")}`
+    ? `<span class="board-num">${p.points}<small>${p.chances ? `of ${p.chances} ${esc(p.out_of || "points won")}` : "points won"}</small></span>${pips(p.points, p.chances, "won")}`
     : `<p>${esc(you(p.detail))}</p>`}</div>`;
   const rl = s.rally_length, played = rl.short.played + rl.medium.played + rl.long.played;
   const rally = s.avg_rally_shots != null ? s.avg_rally_shots : pct(played ? 100 * rl.short.played / played : null);
@@ -1142,7 +1146,8 @@ function barParts(s) {
       { label: "Wide", n: errs.wide || 0, slot: 3 },
       { label: "Missed (direction unclear)", n: errs.unclassified || 0, slot: 4 },
       { label: "Double faults", n: s.lost_by.double_faults, slot: 5 },
-      { label: "Opponent's shot not returned", n: s.lost_by.opponent_winners, slot: 6 },
+      { label: "Missed returns", n: s.lost_by.missed_returns || 0, slot: 6 },
+      { label: "Opponent's shot not returned", n: s.lost_by.opponent_winners, slot: 7 },
     ],
     wonParts: [
       { label: "Their shot not returned", n: s.won_by.winners, slot: 1 },

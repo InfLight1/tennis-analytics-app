@@ -1,5 +1,6 @@
 """Report coverage and replay windows for incomplete point evidence."""
 import unittest
+from unittest.mock import patch
 import pandas as pd
 import player_profile as profile
 from test_rally_outcomes import ev
@@ -35,6 +36,39 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["coverage"]["first_serve_faults"], 1)
         self.assertEqual(result["players"]["player_1"]["stats"]["serve"]["double_faults"], 1)
         self.assertEqual(result["points"][1]["s"], 7.7)
+
+    def test_a_point_lost_on_the_return_is_its_own_fix(self):
+        rows = []
+        for i in range(1, 7):       # three returns into the net, a serve never touched twice, and a miss later in a rally
+            start = i * 600
+            rows.append(ev(i, start, "hit", "near", 0, 100))
+            if i <= 3:
+                rows += [ev(i, start + 30, "hit", "far", 2300, 200), ev(i, start + 50, "net", None, 1188)]
+            elif i <= 5:
+                rows.append(ev(i, start + 20, "bounce", None, 1600, 300, True))
+            else:
+                rows += [ev(i, start + 30, "hit", "far", 2300, 200), ev(i, start + 60, "hit", "near", 100, 200),
+                         ev(i, start + 90, "hit", "far", 2300, 200), ev(i, start + 110, "net", None, 1188)]
+        receiver = report(rows, end_swaps={})["players"]["player_2"]
+        lost = receiver["stats"]["lost_by"]
+        self.assertEqual((lost["missed_returns"], lost["own_errors"], lost["opponent_winners"]), (5, {"net": 1}, 0))
+        self.assertEqual(sum([lost["missed_returns"], *lost["own_errors"].values()]), receiver["stats"]["points_lost"])
+        top = receiver["weaknesses"][0]
+        self.assertEqual((top["id"], top["points"], top["chances"], len(top["moments"])), ("missed_returns", 5, 6, 5))
+        self.assertEqual({w["id"]: w["out_of"] for w in receiver["weaknesses"] if w["tier"] == "headline"},
+                         {"missed_returns": "return points", "errors_net": "points lost"})
+
+    def test_a_beaten_player_learns_why_when_the_tracking_shows_it(self):
+        def rally(i, x, land_y):    # serve, return, then the near player's shot from x that lands in and never comes back
+            t = i * 600
+            return [ev(i, t, "hit", "near", 0, 300), ev(i, t + 30, "hit", "far", 2300, 200),
+                    ev(i, t + 60, "hit", "near", x, 400), ev(i, t + 90, "bounce", None, 1900, land_y, True)]
+        rows = rally(1, 700, 300) + rally(2, 60, 750) + rally(3, 60, 250)
+        lost = report(rows, end_swaps={})["players"]["player_2"]["stats"]["lost_by"]
+        self.assertEqual((lost["opponent_winners"], lost["beaten_by"]), (3, {"opponent_at_net": 1, "out_of_position": 1}))
+        with patch.object(profile.config, "MATCH_TYPE", "doubles"):      # the partner covers the far ball
+            lost = report(rows, end_swaps={})["players"]["player_2"]["stats"]["lost_by"]
+        self.assertEqual(lost["beaten_by"], {"opponent_at_net": 1, "out_of_position": 0})
 
     def test_unresolved_hitter_never_shows_a_winner_or_ending(self):
         result = report([ev(1, 30, "hit", "near", 100, 200),

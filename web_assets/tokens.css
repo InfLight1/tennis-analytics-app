@@ -47,6 +47,7 @@
   --won-3: color-mix(in srgb, var(--ball-deep) 45%, var(--tile)); --won-4: color-mix(in srgb, var(--ball-deep) 22%, var(--tile));
   --lost-1: var(--lost); --lost-2: color-mix(in srgb, var(--lost) 75%, var(--tile)); --lost-3: color-mix(in srgb, var(--lost) 50%, var(--tile));
   --lost-4: color-mix(in srgb, var(--lost) 28%, var(--tile)); --lost-5: color-mix(in srgb, var(--lost) 60%, var(--ink)); --lost-6: var(--ink-2);
+  --lost-7: color-mix(in srgb, var(--ink-2) 45%, var(--tile));
   --shadow-1: var(--shadow);
   --green-bg: var(--night); --green-surface: var(--night-2); --green-court: var(--night-2); --green-accent: var(--ball);
   --foot-bg: var(--night); --court: var(--night-2); --hero-full-kw: var(--ball);

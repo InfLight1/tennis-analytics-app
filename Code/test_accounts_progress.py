@@ -173,6 +173,13 @@ def test_progress():
     check(r["strengths"][0]["title"] == "Winners", "what went well = latest report's strengths")
     ts = progress.team_strengths([{"name": "A", "strengths": r["strengths"]}, {"name": "B", "strengths": r["strengths"]}])
     check(ts[0]["players"] == ["A", "B"], "team strengths pooled by player count")
+    old, new = _pl(0, 8, 20), _pl(0, 2, 20)
+    old["stats"]["lost_by"], new["stats"]["lost_by"] = {"beaten_by": None}, {"beaten_by": {"opponent_at_net": 6}, "missed_returns": 0}
+    new["weaknesses"].append({"id": "opponent_at_net", "title": "Net", "points": 6, "top": True})
+    since = progress.build([{"job_id": "a", "date": "2026-11-01", "player": old}, {"job_id": "b", "date": "2026-11-02", "player": new}])
+    check({w["id"]: w["rates"][0] for w in since["weaknesses"]} == {"opponent_at_net": None, "opponent_winners": None},
+          "an older report that could not tell the reason is not counted as 0")
+    check(since["focus"]["why"].endswith("match."), "no trend from a report that could not tell")
     one = progress.build([{"job_id": "a", "date": "2026-11-01", "player": _pl(8, 4, 20)}])
     check(one["weaknesses"][0]["trend"] == "not enough yet", "one match: no trend claimed")
     check(progress.build([])["focus"] is None, "no matches: no focus")

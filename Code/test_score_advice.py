@@ -31,6 +31,26 @@ class AdviceTests(unittest.TestCase):
         self.assertEqual(r["within_two"], 1)
         self.assertEqual(summarize([{**r, "useful": None}])["coach"], "unmeasured")
 
+    def test_a_point_lost_on_the_return_counts_as_a_missed_return(self):
+        truth, profile = fixture()
+        truth.loc[3:, "server"] = "near"                         # the opponent serves the last two
+        truth.loc[3:, "ending_shot"] = ["return", "serve"]
+        profile["players"]["player_1"]["weaknesses"] = [
+            {"id": "missed_returns", "points": 2, "top": True, "tier": "headline", "rank": 1}]
+        r = compare(truth, profile, "player_1")
+        self.assertEqual(r["count_errors"], {"missed_returns": 0})
+
+    def test_the_reasons_for_being_beaten_count_together(self):
+        truth, profile = fixture()
+        truth.loc[[0, 3], "ending"] = "winner"
+        profile["players"]["player_1"]["weaknesses"] = [
+            {"id": "double_faults", "points": 2, "top": True, "tier": "headline", "rank": 1},
+            {"id": "opponent_at_net", "points": 1, "top": False, "tier": "headline"},
+            {"id": "out_of_position", "points": 2, "top": False, "tier": "headline"}]
+        r = compare(truth, profile, "player_1")
+        self.assertEqual(r["report_top"], ["opponent_winners"])
+        self.assertEqual(r["count_errors"], {"double_faults": 1, "opponent_winners": 0})
+
     def test_missing_and_tied_reports(self):
         truth, profile = fixture()
         fixes = profile["players"]["player_1"]["weaknesses"]

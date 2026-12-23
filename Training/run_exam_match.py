@@ -22,7 +22,14 @@ sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
 from video_splits import POINT_EXAM, SCOREBOARD  # noqa: E402
 
-DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA"}
+DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
+           "Nt-0qipdSfk", "7xlUkHCd-gU"}
+# Graphics an uploader added, which no phone recording has: black borders to crop (w:h:x:y in the file's own pixels)
+# and panels to gray out (x, y, w, h at 1920x1080), such as a small court map whose moving dots look like balls.
+MAP_AND_SCORE = [(0, 0, 600, 190), (1625, 0, 295, 475)]
+EDITED = {"lTyVR5LnRr8": (None, MAP_AND_SCORE), "JjTnY3O61Jw": (None, MAP_AND_SCORE), "5fTw6ytQS60": (None, MAP_AND_SCORE),
+          "7xlUkHCd-gU": (None, MAP_AND_SCORE), "y5mLcMDKhA": ("1728:972:0:54", []), "bls_gnuo6bQ": ("1712:964:8:58", []),
+          "Nt-0qipdSfk": (None, [])}
 PIPELINE_FPS, MARGIN = 30, 10     # modal_app.PIPELINE_FPS / PIPELINE_FPS_MARGIN
 PY = sys.executable
 
@@ -35,6 +42,7 @@ def main():
     ap.add_argument("--motion", action="store_true")
     ap.add_argument("--height", type=int)
     ap.add_argument("--camera", action="store_true")
+    ap.add_argument("--prepare", action="store_true", help="only rewrite the video, for running the models later")
     ap.add_argument("--marked-at", type=float, default=0.42, help="where in the video the court was marked (mark_court.py --pos)")
     a = ap.parse_args()
     if a.vid not in POINT_EXAM and a.vid not in SCOREBOARD:
@@ -48,9 +56,13 @@ def main():
     fps, w, h = cap.get(cv2.CAP_PROP_FPS), int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     cap.release()
     video, suffix = src, ""
-    scale = a.height and a.height != h
+    full_w, full_h = w, h
+    crop, panels = EDITED.get(a.vid, (None, []))
+    scale = a.height and (a.height != h or a.vid in EDITED)
     if fps > PIPELINE_FPS + MARGIN or scale:
-        filters = [f"fps={min(PIPELINE_FPS, round(fps))}"] + ([f"scale=-2:{a.height}:flags=area"] if scale else [])
+        filters = [f"fps={min(PIPELINE_FPS, round(fps))}"] + ([f"crop={crop}"] if crop else [])
+        filters += [f"scale={'1920' if crop else '-2'}:{a.height}:flags=area"] if scale else []
+        filters += [f"drawbox={x}:{y}:{bw}:{bh}:color=gray:t=fill" for x, y, bw, bh in panels]
         suffix = f"_{a.height}p" if scale else ""
         video = out / f"video_30fps{suffix}.mp4"
         if not video.exists():
@@ -59,9 +71,14 @@ def main():
                             "-crf", "17", "-c:a", "copy", "-movflags", "+faststart", str(video)], check=True)
         fps = min(fps, PIPELINE_FPS)
         if scale:
-            w, h = round(w * a.height / h / 2) * 2, a.height
+            w, h = 1920 if crop else round(w * a.height / h / 2) * 2, a.height
 
+    if a.prepare:
+        return
     court = np.asarray(json.load(open(ROOT / "Training" / "auto_label_cache" / "courts.json"))[a.vid]["H"])
+    if crop:                                               # courts.json was fitted with the borders still there
+        cw, ch, cx, cy = map(int, crop.split(":"))
+        court = np.array([[full_w / cw, 0, -cx * 1920 / cw], [0, full_h / ch, -cy * 1080 / ch], [0, 0, 1]]) @ court
     to_1080 = np.diag([1920 / w, 1080 / h, 1.0])           # courts.json fits live in 1920x1080 pixels
     matrix = out / f"image_to_court{suffix}.npy"
     np.save(matrix, np.linalg.inv(np.linalg.inv(to_1080) @ court))   # video pixels -> court cm, like calibration.py

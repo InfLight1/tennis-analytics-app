@@ -195,7 +195,7 @@ function fixTile(p, latest) {
   const n = f.moments || 0;
   return `<div class="top"><span class="lab"><span class="dot" aria-hidden="true"></span>This week's fix</span><span class="lab">${from}</span></div>
     <div><h2 class="h-l" id="fx1">${esc(you(f.title))}</h2>${f.detail ? `<p class="why">${esc(you(f.detail))}</p>` : ""}</div>
-    <p class="score"><span class="board-num">${f.points}</span><small>${f.chances ? `of ${f.chances} points <br>you lost` : `point${f.points === 1 ? "" : "s"} <br>lost`}</small></p>
+    <p class="score"><span class="board-num">${f.points}</span><small>${f.chances ? `of ${f.chances} <br>${esc(f.out_of)}` : `point${f.points === 1 ? "" : "s"} <br>lost`}</small></p>
     ${a.try_this ? `<p class="try"><b>Try this next match</b>${esc(a.try_this)}</p>` : ""}
     <div class="acts">${n ? `<a class="btn btn--ink" href="${Site.reportUrl(f.job_id)}&watch=1"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></svg>Watch the ${n === 1 ? "point" : `${n} points`}</a>` : ""}
       <a class="link" href="${Site.reportUrl(f.job_id)}">Open the full report</a></div>`;
@@ -243,7 +243,7 @@ function numbers(p) {
   }
   const recent = (list) => list.slice(-5).reverse();
   const f = (p.focus && p.weaknesses.find((w) => w.id === p.focus.id)) || p.weaknesses[0];
-  const fixRows = f ? recent(counted.map((m, i) => ({ m, v: f.rates[i] }))) : [];
+  const fixRows = f ? recent(counted.map((m, i) => ({ m, v: f.rates[i] })).filter((r) => r.v != null)) : [];
   const fixMax = Math.max(...fixRows.map((r) => r.v), 1);
   const say = { shrinking: "Getting better.", growing: "Costing you more lately.", "about the same": "About the same so far." };
   const won = recent(counted.filter((m) => m.points_won_pct != null).map((m) => ({ m, v: m.points_won_pct })));
@@ -272,7 +272,7 @@ function restHtml(p, latest) {
   const fixTileHtml = fixes.length ? `<section class="tile tone-clay" aria-labelledby="fx"><h3 class="h-m" id="fx" style="margin-bottom:6px">Top ${fixes.length === 1 ? "fix" : `${fixes.length} fixes`}</h3>
       <ol class="fixes">${fixes.map(fixRow).join("")}</ol></section>` : "";
   const goodTile = good.length ? `<section class="tile tone-grass" aria-labelledby="wl"><h3 class="h-m" id="wl">What you did well</h3>
-      <ul class="well">${good.map((s) => `<li><span class="board-num">${s.points}<small>${s.chances ? `of ${s.chances} ` : ""}points won</small></span>
+      <ul class="well">${good.map((s) => `<li><span class="board-num">${s.points}<small>${s.chances ? `of ${s.chances} ${esc(s.out_of)}` : "points won"}</small></span>
         <p>${esc(you(s.title))}.</p>${pips(s.points, s.chances, "won")}</li>`).join("")}</ul></section>` : "";
   const all = p.matches.slice().reverse();
   const older = all.slice(3);

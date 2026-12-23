@@ -1848,6 +1848,7 @@ def web_app():
     import accounts as accounts_mod
     import progress as progress_mod
     import point_review
+    import insights as insights_mod
     account_store = modal.Dict.from_name("advantage-accounts", create_if_missing=True)
     writer = None if isinstance(account_store, dict) else shared_update.remote
     accts = accounts_mod.Accounts(account_store, writer=writer)
@@ -2526,7 +2527,7 @@ def web_app():
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(path, media_type="text/csv")
 
-    def _profile_view(job_id, user=None, include_tips=True):
+    def _profile_view(job_id, user=None):
         """Use one projection for the report, status, dashboard and team view."""
         p = _job_paths(job_id)
         base = _read_json(p["profile_json_path"])
@@ -2535,15 +2536,18 @@ def web_app():
         source = point_review.source_id(base) if job_id not in examples else None
         state = accts.review(job_id) if source else {}
         edits = state.get("edits", {}) if state.get("source") == source else {}
-        profile = point_review.project(base, edits)
+        profile = point_review.project(base, edits, recount=job_id not in examples)
         if source and user and accts.can_change(user, job_id):
             profile["review_access"] = {"source": source, "revision": state.get("revision", 0)}
-        # Cached advice can cite counts and rankings which have just changed.
-        if include_tips and not edits:
-            insights = _read_json(p["insights_json_path"])
-            if insights:
-                profile["insights"] = insights
+        _add_tips(profile, base, p)
         return profile
+
+    def _add_tips(profile, base, p):
+        """Saved AI tips cite counts, so a corrected report keeps only the ones that still hold."""
+        tips = _read_json(p["insights_json_path"])
+        tips = tips and insights_mod.still_true(tips, base, profile)
+        if tips:
+            profile["insights"] = tips
 
     @fastapi_app.get("/api/profile/{job_id}")
     def get_profile(job_id: str, request: Request):
@@ -2583,10 +2587,7 @@ def web_app():
         if not accts.save_review(job_id, user["username"], source, revision, edits):
             return JSONResponse(conflict, status_code=409)
         projected["review_access"] = {"source": source, "revision": revision + 1}
-        if not edits:
-            insights = _read_json(p["insights_json_path"])
-            if insights:
-                projected["insights"] = insights
+        _add_tips(projected, base, p)
         return JSONResponse(projected)
 
     # Watch your points (2026-11-01). A <video> can't send the passcode or
@@ -2788,18 +2789,16 @@ def web_app():
         return JSONResponse({"signed_out": True})
 
     def _match_row(claim):
-        prof = _profile_view(claim["job_id"], include_tips=False) or {}
+        prof = _profile_view(claim["job_id"]) or {}
         others = [p for k, p in prof.get("players", {}).items() if k != claim["slot"]]
         return {"job_id": claim["job_id"], "date": claim["date"], "slot": claim["slot"],
                 "player": prof.get("players", {}).get(claim["slot"]), "match": prof.get("match"),
                 "opponent": " & ".join(p.get("name", "") for p in others) or None,
-                "result": claim.get("result"), "advice": {} if prof.get("review", {}).get("reviewed")
-                else _advice_in(claim["job_id"], claim["slot"])}
+                "result": claim.get("result"), "advice": _advice_in(prof, claim["slot"])}
 
-    def _advice_in(job_id, slot):
+    def _advice_in(prof, slot):
         """The report's AI tips for this player, by pattern id."""
-        ins = _read_json(_job_paths(job_id)["insights_json_path"]) or {}
-        tips = ((ins.get("players") or {}).get(slot) or {}).get("insights") or []
+        tips = ((prof.get("insights", {}).get("players") or {}).get(slot) or {}).get("insights") or []
         return {t.get("pattern_id"): t for t in tips if t.get("pattern_id")}
 
     def _progress_for(username):

@@ -11,7 +11,7 @@ build(matches) -> {
   "matches":  [{job_id, date, points_played, points_won, points_lost, points_won_pct,
                 result (win/loss/None), result_from (player/app/points), sets,
                 first_serve_in_pct, second_serve_in_pct, double_faults, top_fix}],   oldest first
-  "weaknesses": [{id, title, rates: [per match, None if absent], trend,
+  "weaknesses": [{id, title, rates: [per match, None if that report could not tell], trend,
                   change}],                                     worst latest first
   "focus":    {id, title, why} or None   -- "the one thing this week"
   "fixes":    latest report's top 3 fixes with advice and trend
@@ -29,6 +29,16 @@ def _rate(pattern, points_played):
     if not points_played:
         return None
     return round(10 * pattern.get("points", 0) / points_played, 1)
+
+
+def _could_tell(player, wid):
+    """Older reports did not know why a shot was not returned, or which lost points were missed returns."""
+    lost = player.get("stats", {}).get("lost_by", {})
+    if wid == "missed_returns":
+        return "missed_returns" in lost
+    if wid in ("opponent_at_net", "out_of_position", "opponent_winners"):
+        return bool(lost.get("beaten_by"))
+    return True
 
 
 def _trend(rates):
@@ -75,10 +85,13 @@ def build(matches):
         for w in m["player"].get("weaknesses", []):
             titles[w["id"]] = w["title"]
             rates_by_id.setdefault(w["id"], [None] * len(usable))[i] = _rate(w, played)
-    # a weakness missing from a usable match lost 0 points there
-    for rates in rates_by_id.values():
+    # a weakness missing from a usable match lost 0 points there, unless that report could not tell yet
+    for wid, rates in rates_by_id.items():
+        told = [_could_tell(m["player"], wid) for m, _ in usable]
         for i, r in enumerate(rates):
-            if r is None:
+            if told[-1] and not told[i]:
+                rates[i] = None
+            elif r is None:
                 rates[i] = 0.0
 
     weaknesses = []
@@ -135,7 +148,7 @@ def _strengths(rows, usable, limit=3):
         return []
     good = [s for s in src["player"].get("strengths", []) if s.get("top")] or src["player"].get("strengths", [])
     return [{"id": s["id"], "title": s["title"], "detail": s.get("detail"), "points": s.get("points", 0),
-             "chances": s.get("chances")} for s in good[:limit]]
+             "chances": s.get("chances"), "out_of": s.get("out_of")} for s in good[:limit]]
 
 
 def team_strengths(players, limit=3):
@@ -184,7 +197,7 @@ def _fixes(rows, usable, weaknesses):
     tops = sorted((w for w in src["player"].get("weaknesses", []) if w.get("top")),
                   key=lambda w: w.get("rank", 99))
     return [{"id": w["id"], "title": w["title"], "detail": w.get("detail"), "points": w.get("points", 0),
-             "chances": w.get("chances"), "moments": len(w.get("moments") or []), "job_id": src["job_id"],
+             "chances": w.get("chances"), "out_of": w.get("out_of"), "moments": len(w.get("moments") or []), "job_id": src["job_id"],
              "trend": trends.get(w["id"], "not enough yet"),
              "advice": {k: advice[w["id"]][k] for k in ADVICE_KEYS if advice.get(w["id"], {}).get(k)}}
             for w in tops[:3]]

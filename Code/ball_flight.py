@@ -52,6 +52,9 @@ P = dict(                # every tunable number
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
 )
+DOUBLES = dict(          # four players hide the ball more often: a point needs less proof, but more room to the next one
+    c_rally=10.0, rest_s=3.0,
+)
 
 # node types
 SN, SF, HN, HF, BN, BF, NT, EN = range(8)
@@ -1114,6 +1117,15 @@ def _decode_side_by_side(stretches, workers):
 def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None):
     """ball: linked ball table (one box per frame); candidates: every detector box; setups: serve formations
     [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from team_positions."""
+    singles = dict(P)
+    P.update(DOUBLES if team is not None else {})
+    try:
+        return _find_events(ball, players, cam, fps, candidates, setups, workers, team)
+    finally:
+        P.update(singles)
+
+
+def _find_events(ball, players, cam, fps, candidates, setups, workers, team):
     f, px = ball_arrays(ball)
     if len(f) < 8:
         return pd.DataFrame(columns=COLS)

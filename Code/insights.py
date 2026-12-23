@@ -174,6 +174,24 @@ def generate_insights(profile, client=None):
         return None
 
 
+def still_true(tips, before, after):
+    """The saved tips whose numbers still hold once calls are corrected or recounted; None when none do.
+    before: the report the tips were written for."""
+    def counts(player):
+        return {p["id"]: (p["points"], p["occurrences"], None if p["tier"] == "headline" else p["chances"])
+                for p in player["weaknesses"] + player["strengths"]}
+    old, new = ({pid: counts(pl) for pid, pl in profile["players"].items()} for profile in (before, after))
+    if old == new:
+        return tips
+    players = {}
+    for pid, player in (tips.get("players") or {}).items():
+        was, now = old.get(pid, {}), new.get(pid, {})
+        kept = [t for t in player.get("insights") or [] if t["pattern_id"] in now and now[t["pattern_id"]] == was.get(t["pattern_id"])]
+        if kept:
+            players[pid] = {"game_summary": player.get("game_summary") if was == now else None, "insights": kept}
+    return {**tips, "players": players} if players else None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("profile")

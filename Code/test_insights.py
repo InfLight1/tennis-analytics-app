@@ -69,6 +69,19 @@ r = insights.generate_insights(PROFILE, client=f)
 check(f.models == [insights.MODEL, insights.BACKUP_MODEL] and r["model"] == insights.BACKUP_MODEL, "if Sonnet declines, the backup writes the tips")
 r = insights.generate_insights(PROFILE, client=Fake(RuntimeError("down"), "end_turn"))
 check(r and r["model"] == insights.BACKUP_MODEL, "if Sonnet errors, the backup writes the tips")
+def counted(net, serve_faults, lost):
+    """A report whose player lost `net` points into the net, `serve_faults` to double faults, `lost` in all."""
+    return {"players": {"player_1": {"strengths": [], "weaknesses": [
+        dict(pattern("errors_net", "weakness"), tier="headline", points=net, occurrences=net, chances=lost),
+        dict(pattern("double_faults", "weakness"), tier="headline", points=serve_faults, occurrences=serve_faults, chances=lost)]}}}
+
+
+saved = {"model": "m", "players": {"player_1": {"game_summary": "s", "insights": [{"pattern_id": "errors_net"}, {"pattern_id": "double_faults"}]}}}
+check(insights.still_true(saved, counted(4, 2, 10), counted(4, 2, 10)) == saved, "an unchanged report keeps every tip")
+kept = insights.still_true(saved, counted(4, 2, 10), counted(3, 2, 9))["players"]["player_1"]
+check([t["pattern_id"] for t in kept["insights"]] == ["double_faults"] and not kept["game_summary"],
+      "a corrected call drops only the tips whose count changed, and the summary")
+check(insights.still_true(saved, counted(4, 2, 10), counted(3, 1, 8)) is None, "no tip left means no tips")
 check(insights.generate_insights(PROFILE, client=Fake(RuntimeError("a"), RuntimeError("b"))) is None, "if both fail, the job still finishes with no tips")
 
 print("\nAll insight checks passed." if not failed else f"\n{len(failed)} FAILED")

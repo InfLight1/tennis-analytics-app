@@ -55,6 +55,19 @@ class Scoring(unittest.TestCase):
         self.assertEqual(view["match"]["points_scored"], 1)
         self.assertEqual(view["players"][P1]["stats"]["serve"]["double_faults"], 1)
 
+    def test_a_report_from_before_the_fix_list_changed_is_counted_again(self):
+        base = sample()
+        old = json.loads(json.dumps(base))
+        del old["fixes"]
+        for player in old["players"].values():
+            del player["stats"]["lost_by"]["missed_returns"]
+        view = review.project(old, {})
+        self.assertEqual({p: view["players"][p]["weaknesses"] for p in (P1, P2)},
+                         {p: base["players"][p]["weaknesses"] for p in (P1, P2)})
+        self.assertFalse(any("reviewed clip" in note for note in view["coverage"]["notes"]))
+        self.assertNotIn("automatic_possible", view["coverage"])             # the page would say it was reviewed
+        self.assertNotIn("missed_returns", review.project(old, {}, recount=False)["players"][P1]["stats"]["lost_by"])
+
     def test_an_unsure_call_leaves_the_list_once_it_is_reviewed(self):
         base = sample()
         for attempt in base["_review_basis"]["attempts"]:
@@ -139,6 +152,45 @@ class TeamReport(unittest.TestCase):
         response = self.client.get(f"/api/profile/{JOB}", headers=self.h[u])
         response.raise_for_status()
         return response.json()
+
+    def test_old_reports_say_what_a_fix_is_counted_out_of(self):
+        old = sample()
+        for player in old["players"].values():
+            for p in player["weaknesses"] + player["strengths"]:
+                del p["out_of"]
+        fresh, view = sample(), review.project(old, {}, recount=False)
+        for p in (P1, P2):
+            for kind in ("weaknesses", "strengths"):
+                self.assertEqual([x["out_of"] for x in view["players"][p][kind]], [x["out_of"] for x in fresh["players"][p][kind]])
+
+    def test_a_reason_goes_when_somebody_else_won_the_point(self):
+        base = sample()
+        rows = base["_review_basis"]["attempts"]
+        row = next(r for r in rows if r["rally_id"] == 3)                    # the far player missed into the net
+        self.assertEqual((row["reason"], row["loser"]), ("opponent_error", "far"))
+        row["beaten_by"] = "opponent_at_net"
+        far = next(p for p in (P1, P2) if base["_review_basis"]["near"]["3"] != p)
+        near = P1 if far == P2 else P2
+        cause = lambda winner, loser: review.project(base, {"3": choice("winner", near, winner)})["players"][loser]["stats"]["lost_by"]["beaten_by"]
+        self.assertEqual(cause(far, near)["opponent_at_net"], 1)             # the last shot seen won it after all
+        self.assertEqual(cause(near, far)["opponent_at_net"], 0)             # an unseen shot did
+
+    def test_a_correction_keeps_the_tips_that_still_hold(self):
+        saved = json.loads(self.path.read_text())
+        tips = {pid: {"game_summary": "s", "insights": [{"pattern_id": w["id"]} for w in pl["weaknesses"] + pl["strengths"]]}
+                for pid, pl in saved["players"].items()}
+        (self.path.parent / "insights.json").write_text(json.dumps({"players": tips}))
+        base = self.read()
+        self.assertEqual(base["insights"]["players"], tips)
+        body = dict(base["review_access"], rally_id=1, decision=choice())
+        self.assertEqual(self.client.post(self.url, headers=self.h["alex"], json=body).status_code, 200)
+        changed = self.read()
+        shown = {pid: {t["pattern_id"] for t in pl["insights"]} for pid, pl in changed.get("insights", {"players": {}})["players"].items()}
+        for pid, pl in changed["players"].items():
+            was = {w["id"]: w["points"] for w in saved["players"][pid]["weaknesses"]}
+            for w in pl["weaknesses"]:
+                if w["points"] != was.get(w["id"]):
+                    self.assertNotIn(w["id"], shown.get(pid, set()))
 
     def test_shared_report_undo_and_cleanup(self):
         before = self.path.read_bytes()

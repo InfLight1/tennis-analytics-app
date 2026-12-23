@@ -28,6 +28,7 @@ import serve_formation  # noqa: E402
 
 FPS = 30
 PAUSE_S = 10.0
+WAIT_S = 2.0                    # clips cut right before the serve hide the players getting ready: hold them still this long
 W, H, TOP = 480, 270, 70        # small gray pictures, without the strip that holds the scoreboard
 
 
@@ -70,6 +71,17 @@ def find_cuts(change, players, court, doubles=False):
     return np.array(cuts, int)
 
 
+def waiting(players, starts):
+    """Player boxes with everyone standing still for WAIT_S before each clip (starts: its first frame, on the longer clock)."""
+    held = []
+    for c in starts:
+        first = players[(players.frame >= c) & (players.frame < c + 3)]
+        if len(first):
+            first = first[first.frame == first.frame.min()]
+            held += [first.assign(frame=c - k) for k in range(1, int(WAIT_S * FPS) + 1) if c - k >= 0]
+    return pd.concat([players, *held], ignore_index=True).sort_values("frame", kind="stable").reset_index(drop=True)
+
+
 def end_swaps(video, boxes, steadied, court, events):
     """{rally: swapped} by the outfits, as the app does it. events: in the video's own frames, like the boxes."""
     feet = np.c_[(steadied.x1 + steadied.x2) / 2, steadied.y2].astype(float)[:, None]
@@ -97,6 +109,7 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--doubles", action="store_true")
     ap.add_argument("--after-point", type=int, default=0, help="score only the points after this one (a held-back part)")
+    ap.add_argument("--waiting", action="store_true", help=f"hold the players still for {WAIT_S:.0f} s before each clip (see WAIT_S)")
     a = ap.parse_args()
     config.MATCH_TYPE = "doubles" if a.doubles else "singles"
     folder = a.run.resolve().parent
@@ -113,6 +126,8 @@ def main():
     cuts = find_cuts(change, people, court, a.doubles)
     later = np.arange(len(change)) + int(PAUSE_S * FPS) * np.searchsorted(cuts, np.arange(len(change)), side="right")
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
+    if a.waiting:
+        people = waiting(people, later[np.r_[0, cuts]])
     with contextlib.redirect_stdout(io.StringIO()):
         events = point_finder.find_events(balls, people, court, 1920, cam, FPS, a.workers, doubles=a.doubles)
     unpaused = lambda frames: np.searchsorted(later, frames, side="right") - 1       # back to the video's own frames
@@ -120,7 +135,7 @@ def main():
     out = rally_outcomes.rally_outcomes(events, FPS, swaps)
     for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
         out[k] = unpaused(out[k])
-    print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each")
+    print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each{', players held still before it' if a.waiting else ''}")
     df = score_vs_scoreboard.evaluate(a.vid, events, out)
     score_vs_scoreboard.report(a.vid, df[df.point > a.after_point])
     if swaps:
