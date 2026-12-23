@@ -900,7 +900,7 @@ function sureHtml(idp) {
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
     m.type === "doubles" && "Doubles tracking and point calls are unverified. Each side represents a team.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking and point calls are below target on courts the app hasn't seen before. On one evening match kept for testing, it named the right winner for 45 of 70 points (64%). Check the clips before acting on a fix."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two matches kept for testing, it named the right winner for 36 of 43 points in the day (84%) and 47 of 70 in the evening (67%). Check the clips before acting on a fix."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>

@@ -40,6 +40,7 @@ P = dict(                # every tunable number
     hidden_speed=2500.0, # cm/s: how far it can have gone meanwhile
     c_net=5.0,
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
+    at_net=4,            # frames: an unseen flight ends in the net only if a ball is then seen there this long
     c_hit_end=5.0,       # rally ending on a hit
     prior_w=0.5,
     border_px=3.1, depth_sig=0.6, size_w=0.7,
@@ -260,7 +261,8 @@ def candidate_times(f, px):
 class Flights:
     """Linear fit: parameters p0(3), v0(3), extra vertical acceleration(1)."""
 
-    def __init__(self, cam, boxes, fps, players, setups=None):
+    def __init__(self, cam, boxes, fps, players, setups=None, at_net=()):
+        self.at_net = np.asarray(at_net, int)
         self.setups = setups
         f, px, valid, linked, size = boxes
         self.depth = ball_distance(cam, size)
@@ -726,6 +728,28 @@ def _over_tape(fl, times):
     return seen[z] - seen[a] >= 4
 
 
+def frames_at_net(cam, cands, conf=0.15):
+    """Frames with a ball low at the net, where the net drops it."""
+    c = cands[cands.confidence >= conf].dropna(subset=["pixel_x"]).sort_values("frame")
+    y = np.linspace(-91.0, COURT_W + 91.0, 25)
+    foot = cam.project(np.c_[np.full(25, NET_X), y, np.zeros(25)])[0]
+    tape = cam.project(np.c_[np.full(25, NET_X), y, court_camera.net_height(y)])[0]
+    f, px = c.frame.to_numpy(int), c[["pixel_x", "pixel_y"]].to_numpy(float)
+    order = np.argsort(foot[:, 0])
+    low = np.interp(px[:, 0], foot[order, 0], foot[order, 1], left=np.nan, right=np.nan)
+    order = np.argsort(tape[:, 0])
+    high = np.interp(px[:, 0], tape[order, 0], tape[order, 1], left=np.nan, right=np.nan)
+    with np.errstate(invalid="ignore"):
+        at = (px[:, 1] > high + 0.2 * (low - high)) & (px[:, 1] < low + 0.6 * (low - high))
+    return np.unique(f[at])
+
+
+def seen_at_net(at_net, frame, fps):
+    """In how many frames of the next 1.5 s is a ball low at the net?"""
+    a, z = np.searchsorted(at_net, [frame + 2, frame + int(1.5 * fps)], "right")
+    return z - a
+
+
 def _join_sigma(t):
     """How far apart two flights may be where they meet (cm)."""
     if t in (BN, BF):
@@ -919,6 +943,8 @@ def to_rows(rallies, fl):
                 ev.pop()                                     # it came down on the other side, so no net
         if ev and ev[-1]["event_type"] == "hit":
             r = last_shot(fl, ev[-1]["frame"], ev[-1]["player_side"], nxt)
+            if r and r[0] == "net" and seen_at_net(fl.at_net, r[1], fl.fps) < P["at_net"]:
+                r = None                                     # nobody saw where that shot ended
             land = seen_landing(fl, ev[-1]["frame"], nxt, r[1] if r and r[0] == "bounce" else None)
             if land and (land[1]["ta"] == BN) == (ev[-1]["player_side"] == "far"):
                 xy, sg = _bounce_spot(None, land[1], fl, land[0])
@@ -998,4 +1024,4 @@ def find_events(ball, players, cam, fps, candidates, setups=None, workers=1):
     else:
         found = [decode_chunk(fl, times) for fl, times in stretches]
     rallies = [r for part in found for r in part]
-    return to_rows(rallies, Flights(cam, boxes, fps, pl))
+    return to_rows(rallies, Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates)))

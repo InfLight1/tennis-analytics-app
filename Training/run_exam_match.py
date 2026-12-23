@@ -69,7 +69,7 @@ def main():
     cands, players = run / "raw_ball.csv", out / f"raw_players{suffix}.csv"
     if not cands.exists():
         cmd = [PY, "-B", str(ROOT / "Code" / "extract_raw_ball_detections.py"), str(video), str(cands),
-               "--imgsz", str(config.ball_inference_imgsz(w)), "--half", "--model", a.weights]
+               "--imgsz", str(config.ball_inference_imgsz(w)), "--half", "--model", os.path.abspath(a.weights)]
         if not players.exists():
             cmd += ["--players-out", str(players)]
         if a.motion:

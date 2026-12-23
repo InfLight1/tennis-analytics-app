@@ -22,7 +22,8 @@ import rally_outcomes  # noqa: E402
 
 APP_FPS = 30                            # the app's runs are rewritten at 30 fps
 NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
-                 "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0}      # scoreboard row on the near side at the first point (checked by eye)
+                 "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0,
+                 "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0}      # scoreboard row on the near side at the first point (checked by eye)
 
 
 def _flips(a, b):

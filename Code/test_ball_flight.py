@@ -121,6 +121,21 @@ class BallFlight(unittest.TestCase):
         self.assertLess(np.hypot(spot[0] - 60, spot[1] - 380), 25)
         self.assertIsNone(ball_flight.seen_landing(fl, 100, 300, expected=130))      # far too late: a second bounce
 
+    def test_a_shot_ends_in_the_net_only_if_the_ball_is_seen_there(self):
+        """The near player's low last shot is lost on its way to the net."""
+        cam = phone()
+        balls, people, times = scene(cam, [((30, 560, 90), (1300, 500, 3.3), 20)])
+        lost = balls[balls.frame <= times[-2] + 14]
+        self.assertEqual(self._ends(lost, people, cam)[-1], "hit")
+        at_net = cam.project([[1150, 505, 3.3]])[0][0]
+        rest = pd.DataFrame(dict(frame=times[-2] + np.arange(24, 74), pixel_x=at_net[0], pixel_y=at_net[1], x1=at_net[0] - 7,
+                                 y1=at_net[1] - 7, x2=at_net[0] + 7, y2=at_net[1] + 7, confidence=0.8))
+        self.assertEqual(self._ends(pd.concat([lost, rest], ignore_index=True), people, cam)[-1], "net")
+
+    @staticmethod
+    def _ends(balls, people, cam):
+        return point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS).event_type.tolist()
+
     @staticmethod
     def _over_tape(balls, cam, times):
         """The rule on its own: seen above the tape after the bounce, not after the ball is gone."""

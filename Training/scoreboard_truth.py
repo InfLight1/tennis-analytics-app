@@ -1,7 +1,7 @@
 """Point winners from a video's on-screen scoreboard, so a match can be scored with no hand labels.
 
-Works on the two-row overlay in the SCOREBOARD videos (video_splits.py): name, serve dot, one game digit per
-set, and a white box with the points. Every half second the board is read by matching each glyph against
+Works on the two-row overlays in the SCOREBOARD videos (video_splits.py): name, serve dot, one game digit per
+set, then the points, either in a white box or as plain white digits (SwingVision's board, PLAIN). Every half second the board is read by matching each glyph against
 labeled templates (Training/scoreboard_templates/<label>__<n>.png). A glyph that matches nothing is saved to
 Training/scoreboard_templates/_unknown/ for labeling (rename the file to "<label>__<n>.png" and move it up);
 rerun until none are left. Each stable change of the score is one point: the row whose score went up won it.
@@ -24,6 +24,11 @@ TPL = ROOT / "Training" / "scoreboard_templates"
 OUT = ROOT / "Training" / "score_truth"
 BOARD = (0, 880, 760, 1070)        # x0, y0, x1, y1 in 1920x1080 frame pixels
 ROWS = ((905, 980), (982, 1057))   # top and bottom row bands (same frame pixels)
+MOVED_UP = {"VmAJb-1wqdE": 880}    # videos with the same board in the top corner: pixels higher
+PLAIN = {"Zi5lvqmDCoM_s1"}        # videos with SwingVision's board: white text on a dark panel, top left
+CLIP_TAIL_S = 2.0                  # its score changes this long before each point's clip ends
+PLAIN_BOARD = (0, 10, 480, 185)
+PLAIN_ROWS = ((25, 95), (108, 175))
 DIGIT_X0 = 440                     # game digits sit right of the names and the serve dot
 GLYPH = (24, 40)                   # w, h of a normalized glyph
 MATCH_MAX = 0.12                   # mean pixel disagreement allowed for a template match
@@ -91,23 +96,47 @@ def read_row(img, hsv, band, tpl, unknown):
     return games, pts, dot
 
 
-def sample(video, step):
+def read_plain_row(img, hsv, band, tpl, unknown):
+    """read_row for SwingVision's board. Its digits get their own templates, one per digit ("sv0" to "sv7" so far)."""
+    y0, y1 = band[0] - PLAIN_BOARD[1], band[1] - PLAIN_BOARD[1]
+    if hsv[8:14, 60:340, 2].mean() > 80:                # no dark panel
+        return None
+    white = ((hsv[y0:y1, :, 2] > 170) & (hsv[y0:y1, :, 1] < 60)).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(white)
+    dot = any(220 <= x and x + w <= 246 and 5 <= w <= 14 and 5 <= h <= 14 for x, _, w, h, _ in stats[1:])
+    numbers, right = [], -99
+    for x, i in sorted((q[0], i) for i, q in enumerate(stats) if i and q[0] > 280 and 24 < q[3] < 45):
+        d = read_glyph(norm(lab == i), tpl, unknown)
+        if d is None:
+            return None
+        if x - right < 14:
+            numbers[-1] += d[2:]
+        else:
+            numbers.append(d[2:])
+        right = x + stats[i][2]
+    return (numbers[:-1], numbers[-1], dot) if len(numbers) > 1 else None
+
+
+def sample(video, step, up=0, plain=False):
     """ffmpeg decodes once and hands over only the board area, every step seconds (seeking 4K is too slow)."""
+    x0, y0, x1, y1 = PLAIN_BOARD if plain else BOARD
+    read, bands = (read_plain_row, PLAIN_ROWS) if plain else (read_row, ROWS)
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     cap.release()
-    w, h = BOARD[2] - BOARD[0], BOARD[3] - BOARD[1]
+    w, h = x1 - x0, y1 - y0
     proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-an", "-vf",
-                             f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{BOARD[0]}:{BOARD[1]}",
+                             f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{x0}:{y0 - up}",
                              "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
-    tpl, unknown, rows, i = load_templates(), [], [], 0
+    tpl = [t for t in load_templates() if t[0].startswith("sv") == plain]
+    unknown, rows, i = [], [], 0
     while True:
         buf = proc.stdout.read(w * h * 3)
         if len(buf) < w * h * 3:
             break
         img = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-        top, bot = (read_row(img, hsv, b, tpl, unknown) for b in ROWS)
+        top, bot = (read(img, hsv, b, tpl, unknown) for b in bands)
         rows.append((int(round(i * step * fps)), top, bot))
         i += 1
     proc.wait()
@@ -164,7 +193,7 @@ def main():
     ap.add_argument("--step", type=float, default=0.5)
     a = ap.parse_args()
     video = a.video or glob.glob(str(ROOT / "Training" / "*" / f"{a.vid}*.mp4"))[0]
-    fps, rows, unknown = sample(video, a.step)
+    fps, rows, unknown = sample(video, a.step, MOVED_UP.get(a.vid, 0), a.vid in PLAIN)
     if unknown:
         d = TPL / "_unknown"
         d.mkdir(parents=True, exist_ok=True)
@@ -181,12 +210,15 @@ def main():
         if len(run) == 2 and s != last:
             stable.append(run[0])
             last = s
-    out = []
+    out, tail = [], round(CLIP_TAIL_S * fps) if a.vid in PLAIN else 0
     for (f0, s0), (f1, s1) in zip(stable, stable[1:]):
-        w = winner(s0, s1)
+        w, skipped = winner(s0, s1), 0 < f1 - f0 <= tail     # the next clip already opens on a later score
+        if skipped:
+            w = None
+        f1 += 0 if skipped else tail
         out.append({"point": len(out) + 1, "frame": f1, "time_s": round(f1 / fps, 1), "winner_row": w,
                     "server_row": s0[4], "score_before": str(s0), "score_after": str(s1),
-                    "flag": "" if w is not None else "unexplained"})
+                    "flag": "" if w is not None else "not shown" if skipped else "unexplained"})
     OUT.mkdir(parents=True, exist_ok=True)
     df = pd.DataFrame(out)
     df.to_csv(OUT / f"{a.vid}.csv", index=False)

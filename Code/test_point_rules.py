@@ -100,6 +100,13 @@ class PointRules(unittest.TestCase):
         self.assertEqual(out.winner.tolist(), ["near", "near"])
         self.assertEqual(out.unsure.tolist(), [False, True])
 
+    def test_a_landing_that_could_be_anywhere_is_marked_unsure(self):
+        def landing(sigma):
+            ev = pd.DataFrame(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 0))
+            ev["sigma_x"] = ev["sigma_y"] = [None, 20.0, None, sigma]
+            return rally_outcomes.rally_outcomes(ev, fps=30).unsure.tolist()
+        self.assertEqual((landing(60.0), landing(900.0)), ([False], [True]))
+
     def test_a_ball_hardly_seen_after_the_last_hit_is_marked_unsure(self):
         ends = [rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 0), rally(2, 1100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 1, deuce=False)]
         for share, rows in zip((0.9, 0.2), ends):

@@ -17,6 +17,7 @@ FAULT_S = 3.0               # the same across a cut in the video: the returner o
 RALLY_S = 4.0               # a piece longer than this was a real rally, not a fault
 SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the same spot means a second serve
 SEEN_LITTLE = 0.4           # the ball is in fewer of the frames after the last hit than this: the ending is a guess
+SPOT_KNOWN_CM = 400.0       # a landing spot this uncertain (one sigma) cannot say in or out
 SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
 
 
@@ -82,10 +83,12 @@ def _second_serve(a, b, hits, fo_a, fo_b, fps):
 
 
 def _ending_not_seen(events, rally_id):
-    """The ball was hardly seen after the rally's last hit, or never seen coming down, so the winner is a guess: right
-    63% of the time on the tuning matches, against 89% for the other calls (2026-12-21)."""
+    """The ball was hardly seen after the rally's last hit, or never seen coming down, or nobody can say where, so the
+    winner is a guess."""
     last = events[events.rally_id == rally_id].sort_values("frame").iloc[-1]
     if last.event_type == "hit" or last.get("ball_seen", 1.0) < SEEN_LITTLE:
+        return True
+    if last.event_type == "bounce" and max(last.get("sigma_x", 0.0), last.get("sigma_y", 0.0)) > SPOT_KNOWN_CM:
         return True
     return last.event_type == "bounce" and last.pos_source != "measured" and not (
         pd.notna(last.in_bounds) and not last.in_bounds)
