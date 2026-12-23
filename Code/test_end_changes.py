@@ -1,6 +1,7 @@
 """Players changing ends: the game-count rule (carries over between sets,
 tiebreaks) and the walking-past-the-net check. Run: python test_end_changes.py"""
 
+import numpy as np
 import pandas as pd
 
 import config
@@ -80,16 +81,31 @@ if __name__ == "__main__":
     m, ev = match(60, [])
     check(not pa.net_crossings(m, ev, fps)[1], "players not tracked in a long break: can't rule out a change")
 
-    # ---- combining the signals -------------------------------------------
+    # ---- what the walking says -------------------------------------------
     ids = [1, 2, 3]
-    check(pa.combine(ids, {2: "strong"}, True, None)[0] == {1: False, 2: True, 3: True},
+    check(pa.walked(ids, {2: "strong"}, True)[0] == {1: False, 2: True, 3: True},
           "a strong crossing flips the ends from that point on")
-    check(pa.combine(ids, {2: "weak"}, True, {1: False, 2: False, 3: False})[0][3] is False,
-          "a weak crossing the colours disagree with is ignored")
-    check(pa.combine(ids, {2: "weak"}, True, {1: False, 2: True, 3: True})[0][3] is True,
-          "a weak crossing the colours agree with counts")
-    check(pa.combine(ids, {}, True, None) == ({1: False, 2: False, 3: False}, "walk"),
+    check(pa.walked(ids, {2: "weak"}, True) == (None, "score"), "one player seen crossing proves nothing")
+    check(pa.walked(ids, {}, True) == ({1: False, 2: False, 3: False}, "walk"),
           "tracked through every break, nobody crossed: same ends all match")
-    check(pa.combine(ids, {}, False, None) == (None, "game count"),
-          "no crossings, gaps not watched, same outfits: fall back to the game-count rule")
+    check(pa.walked(ids, {}, False) == (None, "score"), "no crossings and gaps not watched: follow the score")
+
+    # ---- outfits ----------------------------------------------------------
+    rng = np.random.default_rng(1)
+    black, maroon = np.array([15, 128, 128, 40, 126, 132.0]), np.array([45, 158, 134, 45, 128, 130.0])
+    ends = np.array([0] * 7 + [1] * 12 + [0] * 9, bool)
+
+    def seen(first, second, light=np.zeros(6), noise=3.0):
+        """Colours at one end: `first` until the players change ends, then `second`; light: what the sun adds."""
+        return np.where(ends[:, None], second, first) + light + rng.normal(0, noise, (len(ends), 6))
+
+    near, far = seen(black, maroon), seen(maroon, black, light=np.array([25, 0, 8, 25, 0, 8]))
+    check(pa.outfit_swaps(near, far) == ends.tolist(), "outfits trade places twice, the far end in the sun")
+    far[4:9] = np.nan
+    check(pa.outfit_swaps(near, far) == ends.tolist(), "the far player hidden for a while")
+    sun = np.array([30, 2, 10, 30, 2, 10.0])
+    check(pa.outfit_swaps(seen(black, black + sun), seen(maroon, maroon + sun)) == [False] * len(ends),
+          "the sun comes out at both ends: nobody changed ends")
+    check(pa.outfit_swaps(seen(black, black), seen(black, black)) is None, "dressed alike: the outfits can't tell")
+    check(pa.outfit_swaps(near[:3], far[:3]) is None, "three rallies are too few to learn outfits")
     print("\nAll end-change checks passed.")

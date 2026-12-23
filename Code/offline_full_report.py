@@ -82,14 +82,15 @@ def main():
         labels, _ = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
         resolved = player_identity.relabel_events_to_near_far(classified, labels)
     resolved.to_csv(P["resolved"], index=False)
-    outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE)
     swaps = None
     if a.video:
         import player_appearance
         seen = pd.read_csv(P["match"])
+        on_court = player_appearance.people_on_court(seen, np.load(a.matrix))
         if camera:                       # shirts are cut out of the video itself
             seen = camera_steady.steady(seen, *camera, fps, frame_w, a.frame_height, undo=True)
-        swaps = player_appearance.rally_end_swaps(a.video, seen, resolved)
+        swaps = player_appearance.rally_end_swaps(a.video, seen, resolved, on_court, fps)
+    outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE, end_swaps=swaps)
     per_point, summary = scoring.score_match_near_far(outcomes, swaps)
     stable_labels = {int(r.rally_id): {"near": r.near_player, "far": r.far_player} for r in per_point.itertuples()}
     stable = scoring.in_player_terms(resolved, stable_labels, ["player_side"])

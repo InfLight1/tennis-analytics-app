@@ -12,12 +12,15 @@ from pathlib import Path
 import subprocess
 import sys
 
+import cv2
 import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "Code"), str(ROOT / "Training")]
 import camera_steady  # noqa: E402
+import config  # noqa: E402
+import player_appearance  # noqa: E402
 import point_finder  # noqa: E402
 import rally_outcomes  # noqa: E402
 import score_vs_scoreboard  # noqa: E402
@@ -67,6 +70,25 @@ def find_cuts(change, players, court, doubles=False):
     return np.array(cuts, int)
 
 
+def end_swaps(video, boxes, steadied, court, events):
+    """{rally: swapped} by the outfits, as the app does it. events: in the video's own frames, like the boxes."""
+    feet = np.c_[(steadied.x1 + steadied.x2) / 2, steadied.y2].astype(float)[:, None]
+    ground = cv2.perspectiveTransform(feet, court)[:, 0]
+    boxes, steadied = (d.assign(type="player") for d in (boxes, steadied))
+    return player_appearance.rally_end_swaps(video, boxes.assign(table_x=ground[:, 0], table_y=ground[:, 1]), events,
+                                             player_appearance.people_on_court(steadied, court), FPS)
+
+
+def ends_right(vid, out, swaps, after_point):
+    """(rallies with a winner that have the players at the right ends, all of them); right = as in the first of them."""
+    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
+    near = score_vs_scoreboard.sides(truth, score_vs_scoreboard.NEAR_AT_START[vid])
+    called = out[out.winner.isin(["near", "far"])].sort_values("start_frame")
+    at = np.searchsorted(truth.time_s.to_numpy(float) * FPS, (called.start_frame + called.end_frame) / 2)
+    pairs = [(near[k], swaps[int(r)]) for k, r in zip(at, called.rally_id) if after_point <= k < len(near)]
+    return sum((n == pairs[0][0]) == (s == pairs[0][1]) for n, s in pairs), len(pairs)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("vid")
@@ -76,12 +98,14 @@ def main():
     ap.add_argument("--doubles", action="store_true")
     ap.add_argument("--after-point", type=int, default=0, help="score only the points after this one (a held-back part)")
     a = ap.parse_args()
+    config.MATCH_TYPE = "doubles" if a.doubles else "singles"
     folder = a.run.resolve().parent
     video = folder / "video_30fps_1080p.mp4"
     marked_s = a.marked_at * camera_steady.probe(video)[1]
     path = camera_steady.load_path(folder / "camera_path.json")
-    balls, people = (camera_steady.steady(pd.read_csv(f), *path, FPS, 1920, 1080)
-                     for f in (a.run / "raw_ball.csv", folder / "raw_players_1080p.csv"))
+    boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
+    balls, people = (camera_steady.steady(d, *path, FPS, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
+    steadied = people
     court = np.load(folder / "image_to_court_1080p.npy")
     cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * FPS).abs() <= 1])
 
@@ -91,12 +115,16 @@ def main():
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     with contextlib.redirect_stdout(io.StringIO()):
         events = point_finder.find_events(balls, people, court, 1920, cam, FPS, a.workers, doubles=a.doubles)
-    out = rally_outcomes.rally_outcomes(events, fps=FPS)
-    for k in ("start_frame", "end_frame"):                  # back to the video's own frames, where the scoreboard was read
-        out[k] = np.searchsorted(later, out[k], side="right") - 1
+    unpaused = lambda frames: np.searchsorted(later, frames, side="right") - 1       # back to the video's own frames
+    swaps = end_swaps(video, boxes, steadied, court, events.assign(frame=unpaused(events.frame)))
+    out = rally_outcomes.rally_outcomes(events, FPS, swaps)
+    for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
+        out[k] = unpaused(out[k])
     print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each")
     df = score_vs_scoreboard.evaluate(a.vid, events, out)
     score_vs_scoreboard.report(a.vid, df[df.point > a.after_point])
+    if swaps:
+        print("  right ends  %d/%d" % ends_right(a.vid, out, swaps, a.after_point))
 
 
 if __name__ == "__main__":

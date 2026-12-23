@@ -62,9 +62,18 @@ def _new_match_state(players):
         "completed_sets": [],
         "in_tiebreak": False,
         "match_winner": None,
+        "game_server": None,       # who serves this game, where score_reader knows it
+        "no_ad": NO_AD_SCORING,
         # player_1 at the far end; flipped by the changeover rule in _apply_point
         "ends_swapped": False,
     }
+
+
+def _snapshot(state):
+    """The scoreboard as the report's video shows it."""
+    ids = state["players"]
+    return {"pts": [state["game_points"][p] for p in ids], "games": [state["set_games"][p] for p in ids],
+            "sets": [list(s) for s in state["completed_sets"]], "tb": state["in_tiebreak"]}
 
 
 def _close_out_set(state, set_winner):
@@ -108,28 +117,52 @@ def _apply_point(state, winner, loser):
 
     state["game_points"][winner] += 1
     my_pts, opp_pts = state["game_points"][winner], state["game_points"][loser]
-    if _wins_game(my_pts, opp_pts):
-        state["set_games"][winner] += 1
-        state["game_points"] = {p: 0 for p in state["players"]}
-        events.append(f"game_won:{winner}")
-        if sum(state["set_games"].values()) % 2 == 1:
-            state["ends_swapped"] = not state["ends_swapped"]
-
-        w_games, l_games = state["set_games"][winner], state["set_games"][loser]
-        if _wins_set(w_games, l_games):
-            events += _close_out_set(state, winner)
-        elif w_games == TIEBREAK_AT_GAMES and l_games == TIEBREAK_AT_GAMES:
-            state["in_tiebreak"] = True
-            events.append("tiebreak_started")
-
+    if _wins_game(my_pts, opp_pts, state["no_ad"]):
+        events += _close_out_game(state, winner, loser)
     return events
+
+
+def _close_out_game(state, winner, loser):
+    events = [f"game_won:{winner}"]
+    state["set_games"][winner] += 1
+    state["game_points"] = {p: 0 for p in state["players"]}
+    if sum(state["set_games"].values()) % 2 == 1:
+        state["ends_swapped"] = not state["ends_swapped"]
+
+    w_games, l_games = state["set_games"][winner], state["set_games"][loser]
+    if _wins_set(w_games, l_games):
+        events += _close_out_set(state, winner)
+    elif w_games == TIEBREAK_AT_GAMES and l_games == TIEBREAK_AT_GAMES:
+        state["in_tiebreak"] = True
+        events.append("tiebreak_started")
+    return events
+
+
+def _catch_up(state, server, returner, points):
+    """Set the running score to what score_reader found before this point: (server's, returner's points), None in a tiebreak.
+    A missed point no longer shifts every score after it. A game whose last point was missed goes to the player who was
+    ahead in it."""
+    if state["in_tiebreak"]:
+        return
+    was = state["game_points"]
+    # No game_server: those points were played before anybody kept score (warm-up, drills), so they are no game.
+    if any(was.values()) and state["game_server"] and (points in (None, (0, 0)) or state["game_server"] != server):
+        winner, loser = (server, returner) if was[server] > was[returner] else (returner, server)
+        if was[server] == was[returner]:                       # level: the server wins most games
+            winner = state["game_server"]
+            loser = returner if winner == server else server
+        _close_out_game(state, winner, loser)
+    state["game_server"] = None
+    if points and state["match_winner"] is None and not state["in_tiebreak"]:
+        state["game_points"] = {server: points[0], returner: points[1]}
+        state["game_server"] = server
 
 
 def _is_break_point(state, server):
     p1, p2 = state["players"]
     returner = p2 if server == p1 else p1
     hypothetical = state["game_points"][returner] + 1
-    return _wins_game(hypothetical, state["game_points"][server])
+    return _wins_game(hypothetical, state["game_points"][server], state["no_ad"])
 
 
 def score_match(outcomes_df):
@@ -223,13 +256,14 @@ def in_player_terms(table, labels, cols):
 
 
 def score_match_near_far(outcomes_df, end_swaps=None):
-    """end_swaps: optional {rally_id: player_1_is_at_far_end} from
-    player_appearance.rally_end_swaps (clothing colour). When given it
-    replaces the game-count changeover rule, which breaks when points are
-    missed or the players never change ends."""
+    """end_swaps: optional {rally_id: player_1_is_at_far_end} from player_appearance.rally_end_swaps (the outfits).
+    Without it the ends come from the column 'swapped' (score_reader), and without that from counting games, which
+    breaks when points are missed or the players never change ends."""
     POSITIONAL = {"near", "far"}
     players = ("player_1", "player_2")
     state = _new_match_state(players)
+    if end_swaps is None and "swapped" in outcomes_df:         # read off the score (score_reader)
+        end_swaps = dict(zip(outcomes_df["rally_id"].astype(int), outcomes_df["swapped"]))
 
     rows = []
     ambiguous_skipped = 0
@@ -240,8 +274,6 @@ def score_match_near_far(outcomes_df, end_swaps=None):
         raw_winner = _norm(rally["winner"])
         raw_loser = _norm(rally["loser"])
         raw_server = _norm(rally.get("server"))
-
-        post_match = state["match_winner"] is not None
 
         already_ambiguous = raw_winner in UNKNOWN_LABELS or raw_loser in UNKNOWN_LABELS
         identity_gap = (
@@ -260,6 +292,15 @@ def score_match_near_far(outcomes_df, end_swaps=None):
         loser = side_map.get(raw_loser) if resolvable else None
         server = side_map.get(raw_server, raw_server)
 
+        points = _norm(rally.get("server_points"))
+        if (points is not None or rally.get("tiebreak", False)) and server in players and state["match_winner"] is None:
+            state["no_ad"] = bool(rally["no_ad"])
+            _catch_up(state, server, p2 if server == p1 else p1,
+                      None if points is None else (int(points), int(rally["returner_points"])))
+        elif resolvable:
+            state["game_server"] = None
+        before = _snapshot(state)
+        post_match = state["match_winner"] is not None
         scored = not post_match and resolvable
 
         events = []
@@ -287,6 +328,7 @@ def score_match_near_far(outcomes_df, end_swaps=None):
         rows.append({
             "rally_id": rally["rally_id"],
             "scored": scored,
+            "before": before,
             "near_player": near_player,
             "far_player": far_player,
             "server": server,

@@ -177,7 +177,7 @@ body .tile .board-num{color:#006540}
 .review #player .strip .dial{--size:5.95rem}
 .review #player .strip .dial small{max-width:4rem}
 .review #player .strip .cue{font-size:.91rem}
-.review .head-actions .btn{padding-inline:.4rem;font-size:.8rem;gap:5px}.review .head-actions #shareBtn{flex:1.35}.review .head-actions #pdfBtn{flex:1}
+.review .head-actions .btn{padding-inline:.4rem;font-size:.8rem;gap:5px}
 .review #player .kpis>.kpi:only-child{padding:1.3rem}
 }
 }

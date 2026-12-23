@@ -48,7 +48,7 @@
 
 /* ── Base ─────────────────────────────────────────────────────────────── */
 *, *::before, *::after { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: var(--space-5); }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: calc(var(--tap) + var(--space-5) + var(--space-3)); }   /* clears the sticky header */
 body { margin: 0; background: var(--bg); color: var(--ink);
   font: 400 var(--text-base)/var(--leading-body) var(--font-sans);
   -webkit-font-smoothing: antialiased; caret-color: var(--accent); scrollbar-color: var(--line-strong) var(--bg); }
@@ -411,11 +411,18 @@ body.watching:not(.reviewing) .poster{display:none}
 .call-panel .btn{min-height:44px}
 .call-panel .btn--ball{background:var(--ball);color:var(--ball-ink)}
 .call-panel .btn:disabled{opacity:.65;cursor:wait}
-.call-panel .muted{font-size:var(--text-sm)}
+.call-panel .muted{font-size:var(--text-sm);margin-top:var(--space-3)}
+.call-ask{margin:0 0 var(--space-2);font-weight:600}
+.call-quick{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2);margin-bottom:var(--space-4)}
+.call-quick .btn{flex-direction:column;gap:0;min-width:0;min-height:58px;padding:var(--space-2);line-height:1.25}
+.call-quick .nm{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call-quick small{font-weight:500;color:var(--ink-2)}
+.call-more{margin-top:var(--space-3)}
+.call-more summary{min-height:44px;display:flex;align-items:center;gap:var(--space-1);cursor:pointer;font-weight:600;font-size:var(--text-sm)}
 .call-feedback:not(:empty){padding:var(--space-3);margin-bottom:var(--space-3);border-left:4px solid var(--grass);background:var(--tint-court)}
 .call-feedback.problem{border-color:var(--lost);background:var(--lost-soft)}
 .call-feedback button{display:block;margin-top:var(--space-2)}
-#reviewSlot .w-bar{flex-wrap:wrap;justify-content:center;padding:var(--space-2)}
+#reviewSlot .w-bar{flex-wrap:wrap;justify-content:center;gap:0;padding:var(--space-2) 0}
 #reviewSlot .w-title{flex-basis:100%;order:-1;text-align:center}
 #reviewSlot .w-btn,#reviewSlot .w-speed{min-height:44px}
 .review-actions{display:flex;gap:var(--space-2);flex-wrap:wrap;margin:var(--space-4) 0}
@@ -478,8 +485,9 @@ body.watching .end{height:var(--space-6)}
 }
 @media (max-width:860px){
   .band--report{padding-bottom:72px}
-  .head-actions{width:100%}
-  .head-actions .btn{flex:1 1 40%}
+  .head-actions{width:100%;display:grid;grid-template-columns:1fr 1fr}
+  .head-actions .btn{padding:0 var(--space-2)}
+  .head-actions #shareBtn{grid-column:1/-1}
   .strip{margin-top:-52px;grid-template-columns:minmax(0,1fr)}
   .strip .tag{padding:12px 18px;display:flex;gap:10px;justify-content:flex-start;align-items:center;font-size:1.2rem}
   .strip .tag small{margin:0}
@@ -702,13 +710,16 @@ function stackedBar(parts, total, verb, palette) {
     <ul class="legend">${legend}<li class="total">Total points ${verb}<span class="n">${total}</span></li></ul>`;
 }
 
+// In doubles too many calls are still wrong for the count of points, games and sets to hold.
+const showsScore = () => profile.match?.type !== "doubles";
+
 // The match in one line: points won, sets when the app counted them, video length.
 function matchLine(P, ids) {
   const m = profile.match || {}, sc = m.score || {};
   const bits = [`Points won <b>${P[ids[0]].stats.points_won}–${P[ids[1]].stats.points_won}</b>`];
   const sets = (sc.completed_sets || []).map((s) => s.join("-")).join(", ");   // [player_1 games, player_2 games]
-  if (sets) bits.push(`Sets <b>${esc(sets)}</b>`);
-  if (!m.partial && sc.match_winner && P[sc.match_winner]) bits.push(`<b>${esc(P[sc.match_winner].name)}</b> won`);
+  if (sets && showsScore()) bits.push(`Sets by the app’s count <b>${esc(sets)}</b>`);
+  if (showsScore() && !m.partial && sc.match_winner && P[sc.match_winner]) bits.push(`<b>${esc(P[sc.match_winner].name)}</b> won`);
   if (m.length_s) bits.push(`<b>${Math.max(1, Math.round(m.length_s / 60))} min</b> of video`);
   const c = DATA.coverage, found = possiblePoints(c);
   if (m.partial) bits.unshift("<b>Partial recording</b>");
@@ -784,7 +795,7 @@ function reviewButtons() {
     return `<button type="button" class="watch-all" data-w="${id}" data-i="0" aria-controls="reviewSlot" aria-pressed="false">${PLAY_ICON} ${n} ${label}</button>`;
   }).join("");
   return buttons ? `<h3 class="sub-h">Review the calls</h3>
-    ${reviewGroup("unsure") ? '<p class="muted">On unsure calls, the app lost sight of the ball on the last shot. Check those first.</p>' : ""}
+    ${reviewGroup("unsure") ? '<p class="muted">Start with the unsure calls. The shakiest come first, and each takes one tap. On two singles matches kept for testing, fixing the 15 shakiest calls takes right winners from 76% to 84%.</p>' : ""}
     <div class="review-actions">${buttons}</div>
     <div id="callFeedback" class="call-feedback" tabindex="-1" role="status"></div>
     <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div>` : "";
@@ -795,6 +806,8 @@ function describeCall(row) {
   const winner = DATA.players[row.winner]?.name;
   return winner ? `${winner} won · ${result}` : result;
 }
+// The other player won: then the last shot was not a miss but a winner, or the other way round.
+const FLIPPED = {net:"winner", wide:"winner", long:"winner", out:"winner", winner:"out", ace:"double_fault", double_fault:"ace"};
 let savingCall = false;
 function renderCallPanel() {
   const panel = $("callPanel");
@@ -813,8 +826,12 @@ function renderCallPanel() {
   const clips = group.rows.map((item,i) => option(i, `${clock(item.moment)} · ${describeCall(item)}`, W.i)).join("");
   const endings = Object.entries(ENDINGS).map(([id,name]) => option(id, name, row.ending)).join("");
   const editable = profile.review_access && !EXAMPLES.includes(JOB) && !params.has("file");
-  panel.innerHTML = `<label>Jump to a clip<select id="callJump">${clips}</select></label>
-    ${editable ? `<form id="callForm">
+  const oneTap = editable && group.id !== "reviewed" && row.server && row.winner && FLIPPED[row.ending];
+  panel.innerHTML = `${oneTap ? `<p class="call-ask" id="callAsk">Who won this point?</p>
+    <div class="call-quick" role="group" aria-labelledby="callAsk">${["player_1", "player_2"].map(id =>
+      `<button type="button" class="btn btn--line" data-win="${id}"><span class="nm">${esc(DATA.players[id].name)}</span>${id === row.winner ? "<small>App’s call</small>" : ""}</button>`).join("")}</div>` : ""}
+    <label>Jump to a clip<select id="callJump">${clips}</select></label>
+    ${editable ? `${oneTap ? `<details class="call-more"><summary>Change the server or how it ended ${CHEV}</summary>` : ""}<form id="callForm">
       <div class="call-fields">
         <label>Server<select id="callServer" required>${players(row.server)}</select></label>
         <label>Ending<select id="callEnding" required><option value="">Choose ending</option>${endings}</select></label>
@@ -823,10 +840,12 @@ function renderCallPanel() {
       <div class="moments"><button class="btn btn--ball" type="submit">Save call</button>
         ${group.id === "reviewed" ? '<button class="btn btn--line" type="button" id="callUndo">Restore original</button>' : ""}
       </div>
-      <p class="muted">Changes update this shared report and player progress. You can undo them under reviewed clips.</p>
-    </form>` : ""}`;
+    </form>${oneTap ? "</details>" : ""}
+    <p class="muted">Changes update this shared report and player progress. You can undo them under reviewed clips.</p>` : ""}`;
   $("callJump").onchange = e => { W.i = Number(e.target.value); watchSeek(); };
   if (!editable) return;
+  panel.querySelectorAll("[data-win]").forEach(b => b.onclick = () => saveCall(row, {server: row.server, winner: b.dataset.win,
+    ending: b.dataset.win === row.winner ? row.ending : FLIPPED[row.ending]}, true));
   const server = $("callServer"), ending = $("callEnding"), winner = $("callWinner");
   function sync() {
     const type = ending.value;
@@ -846,9 +865,9 @@ function renderCallPanel() {
   };
   if ($("callUndo")) $("callUndo").onclick = () => saveCall(row, null);
 }
-async function saveCall(row, decision) {
+async function saveCall(row, decision, goOn = false) {
   if (savingCall) return;
-  const sourceGroup = W.pat.id;
+  const sourceGroup = W.pat.id, at = W.i;
   savingCall = true;
   wVideo.pause();
   const feedback = (message, failed) => {
@@ -876,8 +895,8 @@ async function saveCall(row, decision) {
     if (decision && sourceGroup !== "reviewed") {
       const group = reviewGroup(sourceGroup);
       if (group) {
-        const next = group.rows.findIndex(clip => clip.moment > row.moment);
-        const index = next < 0 ? 0 : next;
+        const index = Math.min(at, group.rows.length - 1);      // the saved clip has left the group
+        if (goOn) { $("callFeedback").replaceChildren(); watchOpen(sourceGroup, index); return; }
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn btn--line";
@@ -898,9 +917,9 @@ function sureHtml(idp) {
   const m = profile.match || {};
   const details = [
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
-    m.type === "doubles" && "Each side represents a team. Doubles is less reliable than singles: on the half of a doubles match kept for testing, the app named the right winner for 48 of 91 points (53%). The calls it didn't mark unsure were right 36 of 48 times (75%), so check the unsure ones first.",
+    m.type === "doubles" && "Each side represents a team. Doubles is less reliable than singles: on the half of a doubles match kept for testing, the app named the right winner for 56 of 91 points (62%). The calls it didn't mark unsure were right 41 of 52 times (79%), so check the unsure ones first.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 34 of 43 points in the day (79%) and 50 of 70 in the evening (71%). Check the clips before acting on a fix."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). Check the clips before acting on a fix."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>
@@ -1375,7 +1394,7 @@ document.addEventListener("click", (e) => {
   if (b) watchOpen(b.dataset.w, +b.dataset.i);
 });
 
-// Scoreboard: the score before the point being shown (after it, once it's over).
+// Scoreboard: the score before the point being shown (after it, once it's over). Doubles: only who is where and who serves.
 const POINT_WORDS = ["0", "15", "30", "40"];
 function pointWords(a, b, tb) {
   if (tb) return [String(a), String(b)];
@@ -1393,7 +1412,7 @@ function drawScore(t) {
   if (box.dataset.key === key) return;
   box.dataset.key = key;
   box.innerHTML = "<tbody>" + ids.map((id, r) => `<tr><td class="nm${now.server === id ? " sv" : ""}">${esc(DATA.players[id]?.name || id)}${now.near ? `<span class="end">${now.near === id ? "near" : "far"}</span>` : ""}</td>${
-    now.sets.map((g) => `<td class="set">${g[r]}</td>`).join("")}<td>${now.games[r]}</td><td class="pt">${words[r]}</td></tr>`).join("") + "</tbody>";
+    showsScore() ? now.sets.map((g) => `<td class="set">${g[r]}</td>`).join("") + `<td>${now.games[r]}</td><td class="pt">${words[r]}</td>` : ""}</tr>`).join("") + "</tbody>";
   box.classList.remove("hidden");
 }
 

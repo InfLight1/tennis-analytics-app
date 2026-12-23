@@ -909,13 +909,17 @@ def run_cpu_pipeline_remote(job_id: str):
     resolved_events_df.to_csv(p["resolved_events_csv_path"], index=False)
 
     # -- scoring Pass 2: near/far -> match-stable player_1/player_2 ---------
-    outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE)
-    # who is at which end, by clothing colour (falls back to game counting)
+    # who is at which end, by the outfits (falls back to the score)
     try:
-        end_swaps = mods["player_appearance"].rally_end_swaps(p["video_path"], video_pixels_df, resolved_events_df)
+        import numpy as np
+        appearance = mods["player_appearance"]
+        on_court = appearance.people_on_court(match_data_df, np.load(p["matrix_path"]))
+        end_swaps = appearance.rally_end_swaps(p["video_path"], video_pixels_df, resolved_events_df, on_court, video_fps)
     except Exception as e:
-        print(f"[job {job_id}] appearance check failed, using game-count end swaps: {e}")
+        print(f"[job {job_id}] appearance check failed, reading the ends off the score: {e}")
         end_swaps = None
+    outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE,
+                                                end_swaps=end_swaps)
     per_point_df, score_summary = scoring.score_match_near_far(outcomes_df, end_swaps)
     print(f"[job {job_id}] Pass 2 scoring summary: {score_summary}")
 

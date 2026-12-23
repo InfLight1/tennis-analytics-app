@@ -110,12 +110,14 @@ def build(matches):
 def _result(m):
     """Win/loss: the player's own answer first; else the app's score, when it
     counted the match to the end; else whoever won more points (a tie stays
-    blank). Set scores from the player's side."""
-    slot, score = m.get("slot"), (m.get("match") or {}).get("score") or {}
+    blank). Set scores from the player's side. Doubles: the points only, too
+    many calls are still wrong for its games and sets to hold."""
+    match = m.get("match") or {}
+    slot, score = m.get("slot"), match.get("type") != "doubles" and match.get("score") or {}
     other = "player_2" if slot == "player_1" else "player_1"
     sets = [f"{a}-{b}" if slot == "player_1" else f"{b}-{a}" for a, b in score.get("completed_sets") or []]
     result, source = m.get("result"), "player" if m.get("result") else None
-    if (m.get("match") or {}).get("partial"):
+    if match.get("partial"):
         return {"result": result, "result_from": source, "sets": []}
     st = (m.get("player") or {}).get("stats", {})
     won, lost = st.get("points_won"), st.get("points_lost")

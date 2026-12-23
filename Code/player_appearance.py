@@ -1,27 +1,16 @@
 """
-player_appearance.py -- which player is at which end (2026-10-06; walking
-across the net added 2026-11-01).
+Which player (or doubles team) is at which end, rally by rally.
 
-scoring.score_match_near_far used to assume the players change ends every
-odd game, counting games from DETECTED points. Points get missed, so the
-swaps landed at the wrong moments, and in casual play nobody changes ends
-at all (tennis1_clip2: the same player is at the near end for all 12
-minutes). Either way one player's stats got filed under the other.
+A wrong end hands every point of a game to the other player, so this matters more than any single point.
 
-Two signals, best first:
-1. Walking past the net. Players are tracked between points too, so a
-   changeover shows up as a player track that goes from one half to the
-   other in the break between two points. Works when both players wear the
-   same colours. On tennis1_clip2 (no changeovers, 54 breaks) no track ever
-   crossed; the closest anyone came to the net between points was 58 cm.
-2. Clothing colour: for each rally, sample a few frames, take the colour of
-   each player's upper body (near end and far end), and compare with the
-   two players' reference colours from the first rallies. Swaps are
-   smoothed (a single odd rally is noise).
+1. Outfits. In every rally the colours of shirt and shorts are read at both ends, only from people on this court. When the
+   players change ends, two outfits trade places: both ends change colour, and the change at one end is the opposite of the
+   change at the other. Light and shade don't do that. So two sets of outfits are learnt from the whole match, and a
+   change of ends counts only if they trade places. On the six scoreboard matches used for tuning: 366 of 366 points.
+2. Walking past the net, for players dressed alike: tracks that go from one half to the other between two points.
 
-rally_end_swaps returns {rally_id: swapped} where swapped = player_1 is at
-the FAR end, or None when neither signal can be trusted; scoring then falls
-back to the game-count rule.
+rally_end_swaps returns {rally_id: swapped}, swapped = player_1 (near at the start) is at the FAR end, or None when neither
+can tell; scoring then follows the score instead.
 """
 from concurrent.futures import ThreadPoolExecutor
 
@@ -30,16 +19,20 @@ import numpy as np
 import pandas as pd
 
 import config
+import serve_formation
 
 NET_X = config.NET_POSITION_OFFSET
-FRAMES_PER_RALLY = 4
+FRAMES_PER_RALLY = 8
 SKIP_FRAMES = 150            # read on instead of jumping when the next frame is this close
 WORKERS = 8                  # rallies looked at side by side
-MIN_OUTFIT_DISTANCE = 18.0   # Lab units between the two players' reference colours
-SMOOTH = 2                   # majority over +/-2 rallies
-TEAM_MARGIN_CM = 300         # doubles: this far outside the singles lines is still our court
-TEAM_REF_RALLIES = 4         # doubles: the teams' shirts are learnt from this many rallies
-MIN_TEAM_LEAD = 12.0         # doubles: Lab units by which the right team must fit better
+
+SHIRT, SHORTS = (0.20, 0.48), (0.52, 0.70)               # parts of the box's height
+WEIGHT = np.array([.5, 1, 1, .35, .7, .7])               # Lab of shirt and shorts: brightness says less than colour
+MIN_SPREAD = 4.0             # colours of one outfit differ at least this much between rallies
+STAY = 0.97                  # chance that the ends are the same as in the rally before
+MIN_TRADE = 5.0              # how clearly the outfits must trade places (real changes 5.9 or more, light 3.9 or less)
+MIN_RALLIES = 6
+MIN_OUTFIT_DISTANCE = 15.0   # near and far outfit this different, and no change seen: nobody changed ends
 
 CROSS_MARGIN_CM = 200        # a crossing track is seen this far past the net on both sides
 SIDE_MARGIN_CM = 600         # people further outside the sidelines (other courts) are ignored
@@ -47,18 +40,31 @@ LONG_BREAK_S = 30            # breaks this long can be changeovers (between poin
 MIN_SEEN_SHARE = 0.6         # "no crossing" only counts if players were tracked this much of a long break
 
 
-def _torso_colour(frame, box):
+def people_on_court(match_df, image_to_court):
+    """Rows of match_df that are players on this court: one for each end and frame, two in doubles. Boxes in the picture the
+    court was marked on. (table_y is no use for this: the net hides the far player's feet, which moves them sideways.)"""
+    players = match_df[match_df["type"] == "player"].dropna(subset=["x1"])
+    if players.empty:
+        return players.index
+    d = serve_formation.court_positions(players, image_to_court)
+    d = d[(d.cx > -900) & d.cy.between(-380, config.TABLE_H + 400)]
+    outside = (d.cy - d.cy.clip(0, config.TABLE_H)).abs()
+    d = d.assign(far=d.cx >= NET_X, score=2 * d.confidence - outside / 250).sort_values("score", ascending=False)
+    each = 2 if config.MATCH_TYPE == "doubles" else 1
+    return d.index[d.groupby(["frame", "far"]).cumcount() < each]
+
+
+def _colour(frame, box, part):
+    """Median Lab colour of one part of a player's box."""
     x1, y1, x2, y2 = [int(round(v)) for v in box]
     h, w = y2 - y1, x2 - x1
     if h < 20 or w < 8:
-        return None
-    # upper body: 20-50% of the box height, middle 60% of its width
-    crop = frame[max(y1 + int(0.2 * h), 0):max(y1 + int(0.5 * h), 1),
-                 max(x1 + int(0.2 * w), 0):max(x1 + int(0.8 * w), 1)]
+        return [np.nan] * 3
+    crop = frame[max(y1 + int(part[0] * h), 0):max(y1 + int(part[1] * h), 1),
+                 max(x1 + int(0.25 * w), 0):max(x1 + int(0.75 * w), 1)]
     if crop.size == 0:
-        return None
-    lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float)
-    return np.median(lab, axis=0)
+        return [np.nan] * 3
+    return np.median(cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float), axis=0).tolist()
 
 
 def _rally_spans(events_df):
@@ -94,137 +100,140 @@ def net_crossings(match_df, events_df, fps=30.0):
     return out, seen_ok
 
 
-def _colour_swaps(video_path, match_df, events_df):
-    players = match_df[(match_df["type"] == "player") & match_df["table_x"].notna()]
-    team = config.MATCH_TYPE == "doubles"
-    if team:                               # both partners count, so leave out the people on the next court
-        players = players[players["table_y"].between(-TEAM_MARGIN_CM, config.TABLE_H + TEAM_MARGIN_CM)]
-    by_frame = {f: g for f, g in players.groupby("frame")}
+def _outfits(video_path, people, events_df):
+    """(near, far): the colours worn at each end, one row per rally (nan where nobody was seen)."""
     rallies = _rally_spans(events_df)
+    by_frame = dict(list(people.groupby("frame")))
+    looks = [(rid, int(f)) for rid, (lo, hi) in rallies.iterrows() for f in np.linspace(lo, hi, FRAMES_PER_RALLY)]
 
-    def read(spans):
-        """Shirt colours of some rallies, each worker with the video open for itself."""
-        cap, out, at = cv2.VideoCapture(str(video_path)), {}, None       # at = the frame that would be read next
+    def read(looks):
+        """Each worker has the video open for itself."""
+        cap, out, at = cv2.VideoCapture(str(video_path)), [], None       # at = the frame that would be read next
         try:
-            for rid, lo, hi in spans:
-                near, far = [], []
-                for f in np.linspace(lo, hi, FRAMES_PER_RALLY).astype(int):
-                    g = by_frame.get(int(f))
-                    if g is None:
-                        continue
-                    if at is None or not 0 <= f - at <= SKIP_FRAMES:
-                        cap.set(cv2.CAP_PROP_POS_FRAMES, int(f))
-                    else:                                  # a jump decodes from the last key picture again; reading on doesn't
-                        for _ in range(f - at):
-                            cap.grab()
-                    ok, frame = cap.read()
-                    at = int(f) + 1 if ok else None
-                    if not ok:
-                        continue
-                    for half, side in ((g[g["table_x"] < NET_X], near), (g[g["table_x"] >= NET_X], far)):
-                        area = ((half["x2"] - half["x1"]) * (half["y2"] - half["y1"])).sort_values(ascending=False)
-                        for i in area.index[:2 if team else 1]:
-                            r = half.loc[i]
-                            c = _torso_colour(frame, (r["x1"], r["y1"], r["x2"], r["y2"]))
-                            if c is not None:
-                                side.append(c)
-                if near and far:
-                    out[int(rid)] = (np.array(near), np.array(far)) if team else (np.median(near, axis=0), np.median(far, axis=0))
+            for rid, f in looks:
+                if f not in by_frame:
+                    continue
+                if at is None or not 0 <= f - at <= SKIP_FRAMES:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, f)
+                else:                                      # a jump decodes from the last key picture again; reading on doesn't
+                    for _ in range(f - at):
+                        cap.grab()
+                ok, frame = cap.read()
+                at = f + 1 if ok else None
+                if ok:
+                    for r in by_frame[f].itertuples():
+                        box = (r.x1, r.y1, r.x2, r.y2)
+                        out.append([rid, r.far] + _colour(frame, box, SHIRT) + _colour(frame, box, SHORTS))
         finally:
             cap.release()
         return out
 
-    spans = [(rid, lo, hi) for rid, (lo, hi) in rallies.iterrows()]
-    sigs = {}
+    size = len(looks) // WORKERS + 1
     with ThreadPoolExecutor(WORKERS) as pool:
-        for part in pool.map(read, [spans[i::WORKERS] for i in range(WORKERS)]):
-            sigs.update(part)
+        rows = sum(pool.map(read, [looks[i:i + size] for i in range(0, len(looks), size)]), [])
+    seen = pd.DataFrame(rows, columns=["rally", "far", *range(6)])
+    return [seen[seen.far == far].groupby("rally")[list(range(6))].median().reindex(rallies.index).to_numpy(float) * WEIGHT
+            for far in (False, True)]
 
-    if len(sigs) < 3:
+
+def _two_groups(y):
+    """Split colours into two groups, starting from two that are far apart. -> group of each"""
+    d = np.linalg.norm(y[:, None] - y[None], axis=2)
+    i, j = np.unravel_index(np.argsort(d.ravel())[int(0.98 * d.size)], d.shape)
+    centre = np.stack([y[i], y[j]])
+    for _ in range(20):
+        group = np.linalg.norm(y[:, None] - centre[None], axis=2).argmin(1)
+        centre = np.stack([np.median(y[group == g], 0) if (group == g).any() else centre[g] for g in (0, 1)])
+    return group
+
+
+def _changes(ends, z):
+    """Refine z, the chance that the ends are swapped in each rally. ends: near and far colours per rally.
+    -> (how well it fits, z, how clearly the outfits trade places)"""
+    n = len(z)
+    step = np.array([[STAY, 1 - STAY], [1 - STAY, STAY]])
+    total, trade = 0.0, 0.0
+    for _ in range(25):
+        lead, moved = np.zeros(n), []
+        for x in ends:
+            seen = ~np.isnan(x).any(1)
+            on, off = z * seen, (1 - z) * seen
+            if min(on.sum(), off.sum()) < 2:
+                continue
+            y = np.nan_to_num(x)
+            m1, m0 = (on[:, None] * y).sum(0) / on.sum(), (off[:, None] * y).sum(0) / off.sum()
+            d1, d0 = ((y - m1) ** 2).sum(1), ((y - m0) ** 2).sum(1)
+            spread = max(np.sqrt(np.median(np.minimum(d1, d0)[seen])), MIN_SPREAD)
+            lead += np.where(seen, np.clip((d0 - d1) / (4 * spread ** 2), -3, 3), 0)
+            moved.append(m1 - m0)
+        trade = 0.0
+        if len(moved) == 2:
+            a, b = (np.linalg.norm(m) for m in moved)
+            trade = float(-(moved[0] @ moved[1]) / max(a * b, 1e-9) * min(a, b))
+        fit = np.c_[np.exp(-lead / 2), np.exp(lead / 2)]
+        ahead, total = [np.array([0.5, 0.5])], 0.0
+        for f in fit:
+            v = (ahead[-1] @ step) * f
+            total += np.log(v.sum())
+            ahead.append(v / v.sum())
+        back, z = np.ones(2), np.zeros(n)
+        for t in range(n - 1, -1, -1):
+            q = ahead[t + 1] * back
+            z[t] = q[1] / q.sum()
+            back = step @ (fit[t] * back)
+            back /= back.sum()
+    return total, z, trade
+
+
+def outfit_swaps(near, far):
+    """[swapped] for each rally from the colours at both ends, or None when the outfits can't tell."""
+    best = None
+    for x in (near, far):                         # start from the outfits at either end
+        seen = ~np.isnan(x).any(1)
+        if seen.sum() < MIN_RALLIES:
+            continue
+        z = np.full(len(x), 0.5)
+        z[seen] = np.where(_two_groups(x[seen]) == 1, 0.95, 0.05)
+        found = _changes((near, far), z)
+        if best is None or found[0] > best[0]:
+            best = found
+    if best is None:
         return None
-    ids = sorted(sigs)
-    if team:
-        return _team_swaps(sigs, ids, rallies.index)
-    # references: player_1 = near at the start (first few rallies)
-    ref1 = np.median([sigs[r][0] for r in ids[:3]], axis=0)
-    ref2 = np.median([sigs[r][1] for r in ids[:3]], axis=0)
-    if np.linalg.norm(ref1 - ref2) < MIN_OUTFIT_DISTANCE:
-        print(f"[appearance] outfits too similar ({np.linalg.norm(ref1 - ref2):.1f})")
-        return None
-
-    raw = []
-    for r in ids:
-        n, f = sigs[r]
-        same = np.linalg.norm(n - ref1) + np.linalg.norm(f - ref2)
-        flip = np.linalg.norm(n - ref2) + np.linalg.norm(f - ref1)
-        raw.append(flip < same)
-    swaps = _smoothed(ids, raw, rallies.index)
-    print(f"[appearance] outfit distance {np.linalg.norm(ref1 - ref2):.1f}; "
-          f"player 1 at the far end in {sum(swaps.values())} of {len(swaps)} rallies")
-    return swaps
+    _, z, trade = best
+    if trade >= MIN_TRADE:
+        print(f"[appearance] outfits trade places clearly ({trade:.0f})")
+        z = z if z[0] <= 0.5 else 1 - z
+        return [bool(v) for v in z > 0.5]
+    apart = np.linalg.norm(np.nanmedian(near, axis=0) - np.nanmedian(far, axis=0))
+    print(f"[appearance] no outfits trading places ({trade:.1f}); near and far differ by {apart:.0f}")
+    return [False] * len(near) if apart >= MIN_OUTFIT_DISTANCE else None
 
 
-def _smoothed(ids, raw, rally_ids):
-    """{rally_id: swapped}: majority of the neighbours; rallies without a reading inherit the nearest earlier one."""
-    swaps = {}
-    for i, r in enumerate(ids):
-        win = raw[max(0, i - SMOOTH):i + SMOOTH + 1]
-        swaps[r] = sum(win) * 2 > len(win)
-    out, last = {}, False
-    for rid in rally_ids:
-        last = swaps.get(int(rid), last)
-        out[int(rid)] = bool(last)
-    return out
-
-
-def _team_swaps(sigs, ids, rally_ids):
-    """Doubles: two shirts on each side. Every shirt is compared with the shirts its side wore in the first rallies."""
-    ref1, ref2 = (np.concatenate([sigs[r][k] for r in ids[:TEAM_REF_RALLIES]]) for k in (0, 1))
-
-    def off(shirts, ref):
-        """How far a side's shirts are from a team's, on average."""
-        d = np.linalg.norm(shirts[:, None] - ref[None], axis=2)
-        return float(np.sort(d, axis=1)[:, :3].mean())
-
-    lead = np.array([off(n, ref2) + off(f, ref1) - off(n, ref1) - off(f, ref2) for n, f in (sigs[r] for r in ids)])
-    sure = float(np.median(np.abs(lead)))              # > 0: the same ends as at the start
-    if sure < MIN_TEAM_LEAD:
-        print(f"[appearance] the teams look too similar ({sure:.1f})")
-        return None
-    swaps = _smoothed(ids, (lead < 0).tolist(), rally_ids)
-    print(f"[appearance] team shirts apart by {sure:.1f}; team 1 at the far end in {sum(swaps.values())} of {len(swaps)} rallies")
-    return swaps
-
-
-def combine(rally_ids, crossings, seen_ok, colour):
-    """rally_ids in order; crossings/seen_ok from net_crossings; colour from
-    _colour_swaps (or None). Walking past the net wins when it was seen
-    (it can't be fooled by light or matching outfits); a weak crossing
-    counts only if the colour agrees or there's no colour to ask."""
-    if crossings:
-        out, swapped = {}, False
-        for rid in rally_ids:
-            kind = crossings.get(int(rid))
-            if kind == "strong" or (kind == "weak" and (colour is None or colour.get(int(rid)) != swapped)):
-                swapped = not swapped
-            out[int(rid)] = swapped
-        return out, "walk"
-    if colour is not None:
-        return colour, "colour"
-    if seen_ok:
-        # players were watched through every long break and nobody crossed
-        return {int(r): False for r in rally_ids}, "walk"
-    return None, "game count"
-
-
-def rally_end_swaps(video_path, match_df, events_df, fps=None):
+def rally_end_swaps(video_path, match_df, events_df, on_court, fps=None):
+    """match_df: boxes in the video's own pixels; on_court: the rows people_on_court picked."""
     if fps is None:
         cap = cv2.VideoCapture(str(video_path))
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         cap.release()
-    crossings, seen_ok = net_crossings(match_df, events_df, fps)
-    colour = _colour_swaps(video_path, match_df, events_df)
-    swaps, how = combine(list(_rally_spans(events_df).index), crossings, seen_ok, colour)
-    changes = sum(1 for a, b in zip(list(swaps.values())[:-1], list(swaps.values())[1:]) if a != b) if swaps else None
-    print(f"[appearance] ends: {how}; crossings {crossings}; changes of ends {changes}")
+    rallies = list(_rally_spans(events_df).index)
+    people = match_df.loc[on_court]
+    swapped = outfit_swaps(*_outfits(video_path, people.assign(far=people["table_x"] >= NET_X), events_df))
+    swaps = dict(zip(map(int, rallies), swapped)) if swapped else None
+    how = "outfits"
+    if swaps is None:
+        swaps, how = walked(rallies, *net_crossings(match_df, events_df, fps))
+    changes = sum(a != b for a, b in zip(list(swaps.values()), list(swaps.values())[1:])) if swaps else None
+    print(f"[appearance] ends: {how}; changes of ends {changes}")
     return swaps
+
+
+def walked(rally_ids, crossings, seen_ok):
+    """The ends from walking past the net alone (net_crossings). A weak crossing is no proof of a change."""
+    strong = [r for r, kind in crossings.items() if kind == "strong"]
+    if strong or (seen_ok and not crossings):         # watched through every long break: whoever did not cross did not change
+        out, swapped = {}, False
+        for rid in rally_ids:
+            swapped ^= int(rid) in strong
+            out[int(rid)] = swapped
+        return out, "walk"
+    return None, "score"

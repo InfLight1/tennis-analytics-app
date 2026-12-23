@@ -157,6 +157,9 @@ def test_progress():
     a, b, c = r["matches"]
     check(a["result"] == "win" and a["result_from"] == "app" and a["sets"] == ["6-4", "3-6"],
           "finished match: win and set scores from the player's side")
+    doubles = progress.build([{"job_id": "d", "date": "2026-11-10", "player": pl, "slot": "player_2",
+                               "match": finished | {"type": "doubles"}}])["matches"][0]
+    check(doubles["result"] is None and doubles["sets"] == [], "doubles: no win or sets from a score that can't be trusted")
     check(b["result"] == "loss" and b["result_from"] == "player" and c["result"] is None,
           "player's own result; no points and no score stays blank")
     more = _pl(8, 4, 20)

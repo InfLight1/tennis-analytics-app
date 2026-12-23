@@ -32,6 +32,7 @@ import pandas as pd
 
 import config
 import rally_outcomes
+import score_reader
 import scoring
 
 COURT_W = config.TABLE_W
@@ -96,7 +97,8 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     fps: the video's frame rate; when given, every pattern lists "moments"
     (seconds into the video where each of its points starts)."""
     events = events_df.sort_values(["rally_id", "frame"]).reset_index(drop=True)
-    outcomes = rally_outcomes.rally_outcomes(events, fps=fps or config.TRACKER_FRAME_RATE)
+    seen = rally_outcomes.as_seen(events, fps or config.TRACKER_FRAME_RATE, end_swaps)
+    outcomes = score_reader.correct(seen) if "point" in seen else seen
     per_point, score = scoring.score_match_near_far(outcomes, end_swaps)
     side_maps = _player_maps(per_point)
     hits = events[events["event_type"] == "hit"]
@@ -117,12 +119,12 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         }
     result = _summarize(outcomes, per_point, score, tracking, names or {}, fps)
     if fps:
-        # Store only the inputs needed to rescore, including the original end
+        # Store only the inputs needed to rescore: the calls as seen, before the score corrected any, and the original end
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
-        fields += [c for c in ("point", "unsure") if c in outcomes]
-        attempts = outcomes[fields].astype(object).where(outcomes[fields].notna(), None)
+        fields += [c for c in ("point", "unsure", "deuce", "swapped") if c in seen]
+        attempts = seen[fields].astype(object).where(seen[fields].notna(), None)
         result["_review_basis"] = {
             "fps": float(fps), "attempts": attempts.to_dict("records"),
             "near": {str(k): v["near"] for k, v in side_maps.items()},
@@ -156,6 +158,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "shots": int(o.n_hits),
             "manual": getattr(o, "manual", ""),
             "unsure": bool(getattr(o, "unsure", False)),
+            "chance": getattr(o, "chance", None),
             "start_frame": int(rally_start.get(rid, 0)),
             "end_frame": int(rally_end.get(rid, 0)),
         })
@@ -331,8 +334,9 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         for group, rows in groups.items():
             if group != "reviewed":
                 rows = rows[rows.manual == ""]
+            rows = rows.sort_values("chance" if group == "unsure" else "start_frame")       # the shakiest call first
             clips = _review_clips(rows, fps)
-            for clip, row in zip(clips, rows.sort_values("start_frame").itertuples()):
+            for clip, row in zip(clips, rows.itertuples()):
                 clip.update(server=row.server if row.server in PLAYERS else None,
                             winner=row.winner if row.winner in PLAYERS else None,
                             ending=_ending(row))
@@ -370,7 +374,7 @@ def _review_clips(rows, fps):
              "moment": round(r.end_frame / fps, 1),
              "clip": [max(0, round(r.start_frame / fps - CLIP_BEFORE_S, 1)),
                       round(r.end_frame / fps + 4, 1)]}
-            for r in rows.sort_values("start_frame").itertuples()]
+            for r in rows.itertuples()]
 
 
 def _moments(rows, fps):
@@ -388,20 +392,15 @@ def _clips(rows, fps):
 
 
 def _points_timeline(per_point, side_maps, rally_start, rally_end, fps):
-    """Every point in order with the score BEFORE it, for the video's scoreboard.
-    Scores are as the app counted them (missed points shift them)."""
-    out, before = [], None
+    """Every point in order with the score BEFORE it, for the video's scoreboard."""
+    out = []
     for r in per_point.sort_values("rally_id").itertuples():
         rid = int(r.rally_id)
-        if before is None:
-            before = {"pts": [0, 0], "games": [0, 0], "sets": [], "tb": False}
         m = side_maps.get(rid, {})
         out.append({"s": round(rally_start.get(rid, 0) / fps, 1), "e": round(rally_end.get(rid, 0) / fps, 1),
                     "server": r.server if r.server in PLAYERS else None,
                     "winner": r.point_winner if r.point_winner in PLAYERS else None,
-                    "near": m.get("near"), **before})
-        before = {"pts": [int(r.game_points[p]) for p in PLAYERS], "games": [int(r.set_games[p]) for p in PLAYERS],
-                  "sets": [list(map(int, x)) for x in r.completed_sets], "tb": bool(r.in_tiebreak)}
+                    "near": m.get("near"), **r.before})
     return out
 
 
@@ -500,7 +499,9 @@ def _patterns(s):
         out = []
         for tier in ("headline", "context"):
             t = [p for p in lst if p["tier"] == tier]
-            ranked = sorted([p for p in t if not p["low_sample"]], key=lambda p: (-p["points"], -p["occurrences"]))
+            # A miss whose direction was never seen can't be practised: it ranks behind everything that can.
+            ranked = sorted([p for p in t if not p["low_sample"]],
+                            key=lambda p: (p["id"] == "errors_unclassified", -p["points"], -p["occurrences"]))
             for i, p in enumerate(ranked):
                 p["rank"] = i + 1
                 p["top"] = tier == "headline" and i < TOP_N

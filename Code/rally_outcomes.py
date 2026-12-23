@@ -8,6 +8,7 @@ import numpy as np
 
 import config
 import point_rules
+import score_reader
 
 NET_X = config.NET_POSITION_OFFSET
 COURT_W = config.TABLE_W
@@ -291,7 +292,14 @@ def _classify_rally_ending(g):
                 "final_table_x": final_x, "final_table_y": final_y}
 
 
-def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE):
+def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
+    """How every rally ended. end_swaps: which player is at which end ({rally_id: swapped}), one more check on the score."""
+    out = as_seen(events_df, fps, end_swaps)
+    return score_reader.correct(out) if "point" in out else out
+
+
+def as_seen(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
+    """The same before the score corrects single calls."""
     rows = []
     for rally_id, group in events_df.groupby("rally_id"):
         g = group.sort_values("frame").reset_index(drop=True)
@@ -324,7 +332,7 @@ def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE):
     if DROP_BETWEEN_POINT_FEEDS and len(out):
         out = drop_between_point_feeds(out)
     if "formation" in events_df and len(out):
-        out = point_rules.decide(events_df, out, fps)
+        out = score_reader.add_readings(events_df, point_rules.decide(events_df, out, fps), end_swaps)
     return out
 
 

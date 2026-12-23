@@ -10,6 +10,7 @@ import pandas as pd
 
 import player_profile
 import rally_outcomes
+import score_reader
 import scoring
 
 
@@ -95,6 +96,8 @@ def project(base, edits):
         extra = outcomes.point.isin(settled) & (outcomes.manual == "") & outcomes.winner.notna()
         outcomes.loc[extra, ["winner", "loser"]] = None
         outcomes.loc[extra, "reason"] = "continued"
+        if "deuce" in outcomes:          # one corrected call can change what the score says about its neighbours
+            outcomes = score_reader.correct(outcomes)
     elif rally_outcomes.TWO_SERVES:
         # A no-point edit on the first fault must not leave a phantom
         # double fault standing. Explicit decisions always take precedence.

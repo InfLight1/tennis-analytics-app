@@ -91,7 +91,7 @@ class ReviewTests(unittest.TestCase):
             dict(rally_id=2, start_frame=305, end_frame=312),
             dict(rally_id=1, start_frame=10, end_frame=300),
         ])
-        self.assertEqual(profile._review_clips(rows, 30), [
+        self.assertEqual(profile._review_clips(rows.sort_values("start_frame"), 30), [
             dict(rally_id=1, moment=10, clip=[0, 14]),
             dict(rally_id=2, moment=10.4, clip=[7.2, 14.4]),
         ])
