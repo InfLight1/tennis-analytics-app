@@ -1098,13 +1098,13 @@ function renderPlayer(pl) {
   $("watchSlot")?.appendChild(box);
   posterFrame(pl);
 }
-// The thumbnail is the first frame of the first point. Video needs a sign-in or the passcode,
-// so a visitor with neither sees a plain panel (and no passcode box until they press play).
+// The thumbnail is the first frame of the first point. Video needs a sign-in, the example's also the
+// passcode, so a visitor without them sees a plain panel (and no box to fill in until they press play).
 async function posterFrame(pl) {
   const box = document.querySelector(".poster");
   const p = pl.weaknesses.find((x) => x.id === box?.dataset.w);
   let allowed = false;
-  try { allowed = !!Site.session() && !!localStorage.getItem("tennis_passcode"); } catch (e) {}
+  try { allowed = !!Site.session() && (!EXAMPLES.includes(JOB) || !!localStorage.getItem("tennis_passcode")); } catch (e) {}
   if (!box || !p || !allowed) return;
   const url = await watchUrl().catch(() => null);
   if (!url || !box.isConnected) return;

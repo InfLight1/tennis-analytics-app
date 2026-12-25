@@ -19,7 +19,7 @@
       box.innerHTML = `<form style="background:var(--tile,#fff);color:var(--ink,#0F1A14);border-radius:20px;padding:22px;width:100%;max-width:360px">
           <div style="font-size:1.3rem;font-weight:700;margin-bottom:6px">Enter the app passcode</div>
           <div style="color:${wrong ? "var(--lost,#C2412F)" : "var(--ink-2,#47534D)"};font-size:.95rem;margin-bottom:14px">${
-            wrong ? "That passcode didn't work. Try again." : session() ? "Match videos need your team's passcode too. You only enter it once on this device."
+            wrong ? "That passcode didn't work. Try again." : session() ? "This part needs the app passcode. You only enter it once on this device."
               : "You only need to do this once on this device."}</div>
           <input type="password" autocomplete="current-password" aria-label="Passcode" required
             style="width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line-2,#C3CBCF);background:var(--tile-2,#F4F6F7);color:inherit;box-sizing:border-box">
@@ -48,11 +48,12 @@
   const realFetch = window.fetch.bind(window);
 
   // The example report's data (and its test-site copy) is public: no prompt for first-time visitors.
-  // Its video is not: clips show real players, so watching always needs the passcode or a sign-in.
-  const isPublic = (url) => /\/api\/profile\/(76a383379d90|e0e0e0e0e0e0)$/.test(String(url instanceof Request ? url.url : url));
+  // Its video is not: clips show real players, so that needs the passcode and a sign-in.
+  const EXAMPLE = "(76a383379d90|e0e0e0e0e0e0)";
+  const isPublic = (url) => new RegExp(`/api/profile/${EXAMPLE}$`).test(String(url instanceof Request ? url.url : url));
 
   // Private matches open with a sign-in, never the passcode (Nov 4), so don't ask for a code that can't help.
-  const needsAccount = (url) => /\/api\/(profile|status|names|job|frame|court-guess|debug|upload|record|calibrate|aim|point-labels|team)(\/|$)/.test(String(url instanceof Request ? url.url : url));
+  const needsAccount = (url) => /\/api\/(profile|status|names|job|frame|court-guess|debug|upload|record|calibrate|aim|point-labels|team|watch|ball)(\/|$)/.test(String(url instanceof Request ? url.url : url));
 
   // Accounts (2026-10-28): a signed-in player or coach sends their session (X-Session) instead,
   // and is never asked for the passcode. Sign-in routes need neither.
@@ -133,9 +134,9 @@
     if (!isApi(url)) return realFetch(url, opts);
     if (isAuth(url)) return realFetch(url, opts);
     if (!code && !session() && isPublic(url) && (opts.method || "GET").toUpperCase() === "GET") return realFetch(url, opts);
-    if (!code && !session() && needsAccount(url)) return realFetch(url, opts);
-    // creating a team and watching match video always need the passcode, even for someone signed in
-    const needsCode = /\/api\/(auth\/create-team|watch\/|ball\/)/.test(String(url instanceof Request ? url.url : url));
+    // creating a team and the example's video always need the passcode, even for someone signed in
+    const needsCode = new RegExp(`/api/(auth/create-team|(watch|ball)/${EXAMPLE})`).test(String(url instanceof Request ? url.url : url));
+    if (!code && !session() && needsAccount(url) && !needsCode) return realFetch(url, opts);
     const notNow = () => new Response(JSON.stringify({ error: "This needs the app passcode. Ask your coach or whoever set up your team." }), { status: 401, headers: { "Content-Type": "application/json" } });
     if (!code && (!session() || needsCode) && await ask(false) === null) return notNow();
     for (;;) {

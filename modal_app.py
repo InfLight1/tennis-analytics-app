@@ -793,13 +793,17 @@ def _submitted(job_id, step):
     return f"{step}:{job_id}" in _dispatches()
 
 
-def _claim(job_id, step):
-    """True for the one caller who gets to do this step (atomic)."""
-    import uuid
-    store, key, value = _dispatches(), f"{step}:{job_id}", uuid.uuid4().hex
+def _put_first(store, key, value):
+    """Save this unless something is there already (atomic). True when it was saved. value: different every time."""
     if isinstance(store, dict):
         return store.setdefault(key, value) == value
     return store.put(key, value, skip_if_exists=True)
+
+
+def _claim(job_id, step):
+    """True for the one caller who gets to do this step."""
+    import uuid
+    return _put_first(_dispatches(), f"{step}:{job_id}", uuid.uuid4().hex)
 
 
 def _submit_once(job_id, step, stage, message, task, *args, **fields):
@@ -1524,14 +1528,13 @@ def web_app():
 
     # The example report opens without the passcode, so judges and new
     # visitors can see a full report (read only; renaming still needs it).
-    # Match video is never public (Rudra, Nov 1: clips show real players): /api/watch and /api/ball
-    # need the passcode AND a signed-in account, even for the example (see require_passcode).
+    # Match video is never public (Rudra, Nov 1: clips show real players): see require_passcode.
     public_api = {f"/api/profile/{job}" for job in (EXAMPLE_JOB_ID, TEST_EXAMPLE_JOB_ID)}
 
     # Accounts (2026-10-28, see Code/accounts.py): a signed-in player or coach
     # gets in with their session instead of the shared passcode, but only to
     # their own (or their team's) reports. Private reports (Rudra, Nov 4): the passcode
-    # never opens a match that isn't the example; it's only for signing up and watching video.
+    # never opens a match that isn't the example; it's only for signing up and the example's video.
     import accounts as accounts_mod
     import progress as progress_mod
     import point_review
@@ -1551,7 +1554,6 @@ def web_app():
     # A match has to start signed in: with no owner, nobody could ever open its report.
     match_starts = {"/api/upload/init", "/api/record/init", "/api/calibrate"}
     job_writes = ("/api/names/", "/api/job/")
-    video_in_path = _re.compile(r"^/api/(?:watch|ball)/([^/]+)$")   # any code: fail closed
 
     # Too many wrong passcodes, passwords or team codes -> wait (Code/login_guard.py).
     import login_guard
@@ -1575,13 +1577,13 @@ def web_app():
         h.setdefault("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
         # Other sites can't put these pages in a frame (localhost: the iPhone app's web preview).
         h.setdefault("Content-Security-Policy", "frame-ancestors 'self' http://localhost:*")
-        if request.url.path.startswith("/api/"):
+        if request.scope["path"].startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")   # private match data stays out of shared caches
         return response
 
     @fastapi_app.middleware("http")
     async def require_passcode(request, call_next):
-        path = request.url.path
+        path = request.scope["path"]      # what the routes see; request.url is built from the Host header the visitor sends
         token = request.headers.get("x-session", "").strip() if path.startswith("/api/") else ""
         request.state.user = accts.session_user(token) if token else None
         request.state.full_access = False
@@ -1606,23 +1608,18 @@ def web_app():
             if not user and not request.state.full_access:
                 await asyncio.sleep(0.5)              # slows guessing
                 return JSONResponse({"error": "passcode required"}, status_code=401)
+            # Match video opens for the player and their team's coach, signed in (Rudra, Dec 25). The
+            # example has no owner, so its video needs the passcode as well as an account.
+            video = path.startswith(("/api/watch/", "/api/ball/"))
+            if video and job in examples and not request.state.full_access:
+                return JSONResponse({"error": "passcode required"}, status_code=401)
             if job and not (request.state.full_access and job in examples):
                 allowed = (accts.can_change(user, job) if path.startswith(job_writes) and request.method != "GET"
                            else accts.can_see(user, job))
                 if not allowed:
                     return JSONResponse({"error": "This report belongs to someone else."}, status_code=403)
-            # Match video needs BOTH (Rudra, Nov 1): the passcode and a signed-in account that may see
-            # this report (the player, or their team's coach). The example has no owner, so any account.
-            # 403 (not 401), so the page keeps the saved passcode and asks the viewer to sign in.
-            v = video_in_path.match(path)
-            if v:
-                user = request.state.user
-                if not request.state.full_access:
-                    return JSONResponse({"error": "passcode required"}, status_code=401)
-                if not user:
-                    return JSONResponse({"error": "Sign in to watch your match video.", "signin": True}, status_code=403)
-                if v.group(1) not in examples and not accts.can_see(user, v.group(1)):
-                    return JSONResponse({"error": "Only the player and their coach can watch this video."}, status_code=403)
+            if video and not user:      # the example: any account
+                return JSONResponse({"error": "Sign in to watch the match video.", "signin": True}, status_code=403)
         return await call_next(request)
 
     # Added after the passcode check so CORS wraps it (a 401 still carries
@@ -2228,7 +2225,9 @@ def web_app():
     # Watch your points (2026-11-01). A <video> can't send the passcode or
     # session header, so /api/watch (checked like every /api/ route) hands
     # out a signed link to /media/watch that works for a few hours.
-    watch_key = hmac.new(passcode, b"watch-links", "sha256").digest() if passcode else b""
+    # The key is random and only the server has it: with the passcode as the key, anyone who knows it could make links.
+    _put_first(account_store, "watch-link-key", os.urandom(32))
+    watch_key = account_store["watch-link-key"]
     WATCH_LINK_S = 2 * 3600       # short, so a copied video link stops working soon
 
     def _watch_sig(job_id, exp):
@@ -2239,8 +2238,6 @@ def web_app():
         volume.reload()
         p = _job_paths(job_id)
         if os.path.exists(p["watch_path"]):
-            if not watch_key:
-                return JSONResponse({"ready": False, "message": "Video links are switched off."})
             exp = int(time.time()) + WATCH_LINK_S
             return JSONResponse({"ready": True, "url": f"/media/watch/{job_id}?exp={exp}&sig={_watch_sig(job_id, exp)}"})
         if not os.path.exists(p["video_path"]):
@@ -2286,7 +2283,7 @@ def web_app():
 
     @fastapi_app.get("/media/watch/{job_id}")
     def watch_video(job_id: str, exp: int = 0, sig: str = ""):
-        if not watch_key or exp < time.time() or not hmac.compare_digest(sig, _watch_sig(job_id, exp)):
+        if exp < time.time() or not hmac.compare_digest(sig, _watch_sig(job_id, exp)):
             return JSONResponse({"error": "This video link has expired. Reload the report."}, status_code=403)
         path = _job_paths(job_id)["watch_path"]
         if not os.path.exists(path):      # the player asks for many byte ranges: reload only when needed

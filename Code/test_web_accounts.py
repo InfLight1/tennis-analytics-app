@@ -78,15 +78,29 @@ if __name__ == "__main__":
     check(client.get(f"/api/profile/{job}", headers={"x-session": coach}).status_code == 200, "coach can")
     check(client.delete(f"/api/job/{job}", headers={"x-session": sam}).status_code == 403, "teammate can't delete it")
     check(client.delete("/api/job/e0e0e0e0e0e0", headers={"x-session": sam}).status_code == 403, "nobody can delete the test site's example")
-    # match video needs the passcode AND a sign-in that may see the report (Nov 1)
+    # match video needs a sign-in that may see the report; the example's needs the passcode too (Dec 25)
     pw = {"x-passcode": "test-1234"}
     check(client.get(f"/api/watch/{job}", headers=pw).status_code == 403, "video: passcode alone isn't enough")
-    check(client.get(f"/api/watch/{job}", headers={"x-session": rudra}).status_code == 401, "video: sign-in alone isn't enough")
-    check(client.get(f"/api/watch/{job}", headers={**pw, "x-session": rudra}).status_code == 200, "video: the player with both can watch")
-    check(client.get(f"/api/watch/{job}", headers={**pw, "x-session": coach}).status_code == 200, "video: their coach with both can watch")
+    check(client.get(f"/api/watch/{job}").json().get("signin"), "video: nobody signed in is asked to sign in")
+    check(client.get(f"/api/watch/{job}", headers={"x-session": rudra}).status_code == 200, "video: the player can watch")
+    check(client.get(f"/api/watch/{job}", headers={"x-session": coach}).status_code == 200, "video: their coach can watch")
+    check(client.get(f"/api/watch/{job}", headers={"x-session": sam}).status_code == 403, "video: a teammate can't")
     check(client.get(f"/api/watch/{job}", headers={**pw, "x-session": sam}).status_code == 403, "video: a teammate can't, even with the passcode")
-    check(client.get(f"/api/ball/{job}", headers=pw).status_code == 403, "ball positions: same rule")
-    check(client.get(f"/api/watch/{modal_app.EXAMPLE_JOB_ID}").status_code == 401, "video: the example's video isn't public")
+    import hashlib, hmac, time
+    exp = int(time.time()) + 999
+    for key in (b"test-1234", hmac.new(b"test-1234", b"watch-links", "sha256").digest()):
+        sig = hmac.new(key, f"{job}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+        check(client.get(f"/media/watch/{job}?exp={exp}&sig={sig}").status_code == 403, "video: the passcode can't make a link")
+    for route in (f"/api/watch/{job}", f"/api/profile/{job}"):
+        check(client.get(route, headers={"host": "x/?"}).status_code == 403, "a made-up Host header doesn't skip the check")
+    for who, status in ((pw, 403), ({"x-session": sam}, 403), ({"x-session": rudra}, 404)):      # 404: no video in this test
+        check(client.get(f"/api/ball/{job}", headers=who).status_code == status, "ball positions: same rule")
+    for route in ("watch", "ball"):
+        example = f"/api/{route}/{modal_app.EXAMPLE_JOB_ID}"
+        check(client.get(example).status_code == 401, f"{route}: the example's video isn't public")
+        check(client.get(example, headers=pw).json().get("signin"), f"{route}: the example with the passcode alone asks to sign in")
+        check(client.get(example, headers={"x-session": rudra}).status_code == 401, f"{route}: the example needs the passcode too")
+        check(client.get(f"/api/{route}/{job}x", headers={"x-session": rudra}).status_code == 403, f"{route}: odd codes stay locked")
 
     # typing teammates' names adds the match to their progress (no "This is me" button)
     form(f"/api/names/{job}", {"player1_name": "RUDRA", "player2_name": "Sam"}, **{"x-session": rudra})
