@@ -369,11 +369,11 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "Where a player stands is only measured while they're at the end closest to the camera.",
         ],
     }
-    practice = R[R.practice]
+    practice = R[R.practice & (R.manual == "")]
     if len(practice) and fps:
-        until = int(practice.end_frame.max() / fps)
+        until = coverage["practice_s"] = int(practice.end_frame.max() / fps)
         coverage["notes"].append(f"The first {until // 60}:{until % 60:02d} look like practice and are not counted. "
-                                 "If that is wrong, set the points under left-out clips.")
+                                 "If that is wrong, set the points under practice clips.")
     if after_match:
         coverage["notes"].append(f"Excluded {len(after_match)} sequences after the match ended.")
     match = {

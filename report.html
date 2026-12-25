@@ -423,6 +423,7 @@ body.watching:not(.reviewing) .poster{display:none}
 .call-more{margin-top:var(--space-3)}
 .call-more summary{min-height:44px;display:flex;align-items:center;gap:var(--space-1);cursor:pointer;font-weight:600;font-size:var(--text-sm)}
 .call-feedback:not(:empty){padding:var(--space-3);margin-bottom:var(--space-3);border-left:4px solid var(--grass);background:var(--tint-court)}
+.call-feedback{scroll-margin-top:96px}
 .call-feedback.problem{border-color:var(--lost);background:var(--lost-soft)}
 .call-feedback button{display:block;margin-top:var(--space-2)}
 #reviewSlot .w-bar{flex-wrap:wrap;justify-content:center;gap:0;padding:var(--space-2) 0}
@@ -482,6 +483,10 @@ details.fold{border-radius:var(--r-tile);margin-top:20px}
 .end{height:var(--space-6)}
 body.watching .end{height:var(--space-6)}
 
+@media (max-width:560px){
+  #watchSlot .w-bar{flex-wrap:wrap;justify-content:center;gap:0;padding:var(--space-2) 0}
+  #watchSlot .w-title{flex-basis:100%;order:-1;text-align:center}
+}
 @media (max-width:1020px){
   .rgrid{grid-template-columns:minmax(0,1fr)}
   .pair{grid-template-columns:minmax(0,1fr)}
@@ -814,15 +819,18 @@ const REVIEW_GROUPS = {
   unsure: ["Unsure call", "unsure call"],
   uncertain_serve: ["Uncertain serve", "uncertain serve"],
   reviewed: ["Reviewed call", "reviewed clip"],
-  called: ["Point winner", "called point"],
+  called: ["Point winner", "surer call"],
   first_fault: ["First serve fault", "first fault"],
-  left_out: ["Not counted", "left-out clip"]
+  left_out: ["Not counted", "left-out clip"],
+  practice: ["Before the match", "practice clip"]
 };
 const ENDINGS = {net:"Net error", wide:"Wide", long:"Long", out:"Out", winner:"Winner in rally",
   ace:"Unreturned serve", first_fault:"First serve fault", double_fault:"Double fault", not_seen:"Ending not seen", no_point:"Not a point"};
 function reviewGroup(id) {
-  let rows = profile.review?.[id];
+  let rows = profile.review?.[id === "practice" ? "left_out" : id];
   if (!Object.hasOwn(REVIEW_GROUPS, id) || !Array.isArray(rows) || !rows.length) return null;
+  if (id === "practice" || id === "left_out") rows = rows.filter(r => !!r.practice === (id === "practice"));
+  if (!rows.length) return null;
   // Older reports could retain the name of a single resolved side.
   if (id === "uncalled" || id === "uncertain_serve")
     rows = rows.map(row => ({...row, winner:null, ending:null}));
@@ -854,7 +862,33 @@ function describeCall(row) {
 // The other player won: then the last shot was not a miss but a winner, or the other way round.
 const FLIPPED = {net:"winner", wide:"winner", long:"winner", out:"winner", winner:"out", ace:"double_fault", double_fault:"ace", not_seen:"not_seen"};
 let savingCall = false;
+const canEdit = () => profile.review_access && !EXAMPLES.includes(JOB) && !params.has("file");
+const canTap = (row) => canEdit() && row.server && row.winner && FLIPPED[row.ending];
+const askHtml = (row) => `<p class="call-ask">Who won this point?</p>
+    <div class="call-quick" role="group" aria-label="Who won this point?">${["player_1", "player_2"].map(id =>
+      `<button type="button" class="btn btn--line" data-win="${id}"><span class="nm">${esc(DATA.players[id].name)}</span>${id === row.winner ? "<small>App’s call</small>" : ""}</button>`).join("")}
+      <button type="button" class="btn btn--line none" data-none>Not a point</button></div>`;
+function askTaps(panel, row) {
+  panel.querySelectorAll("[data-win]").forEach(b => b.onclick = () => saveCall(row, {server: row.server, winner: b.dataset.win,
+    ending: b.dataset.win === row.winner ? row.ending : FLIPPED[row.ending]}, true));
+  const none = panel.querySelector("[data-none]");
+  if (none) none.onclick = () => saveCall(row, {server: null, winner: null, ending: "no_point"}, true);
+}
+const allCalls = (p) => new Map(Object.entries(p.review || {}).flatMap(([group, rows]) => rows.map(r => [r.rally_id, {...r, group}])));
+// A fix's own clips can be checked right under the video.
+function renderFixCall() {
+  const panel = $("fixCall");
+  if (!panel) return;
+  const at = W.pat && !W.pat.review ? W.pat.moments[W.i] : null;
+  // A fix's moments are whole seconds, the calls' are finer.
+  const row = at == null ? null : [...allCalls(profile).values()].sort((a, b) => Math.abs(a.moment - at) - Math.abs(b.moment - at)).find(r => Math.abs(r.moment - at) <= 1);
+  const checked = row?.group === "reviewed", ask = row && !checked && canTap(row);
+  panel.classList.toggle("hidden", !ask && !checked);
+  panel.innerHTML = ask ? askHtml(row) : checked ? `<p class="muted">Checked: ${esc(describeCall(row))}.</p>` : "";
+  if (ask) askTaps(panel, row);
+}
 function renderCallPanel() {
+  renderFixCall();
   const panel = $("callPanel");
   if (!panel) return;
   const group = W.pat;
@@ -869,13 +903,11 @@ function renderCallPanel() {
   const players = selected => option("", "Choose player", selected) +
     ["player_1", "player_2"].map(id => option(id, DATA.players[id].name, selected)).join("");
   const clips = group.rows.map((item,i) => option(i, `${clock(item.moment)} · ${describeCall(item)}`, W.i)).join("");
-  const endings = Object.entries(ENDINGS).map(([id,name]) => option(id, name, row.ending)).join("");
-  const editable = profile.review_access && !EXAMPLES.includes(JOB) && !params.has("file");
-  const oneTap = editable && group.id !== "reviewed" && row.server && row.winner && FLIPPED[row.ending];
-  panel.innerHTML = `${oneTap ? `<p class="call-ask" id="callAsk">Who won this point?</p>
-    <div class="call-quick" role="group" aria-labelledby="callAsk">${["player_1", "player_2"].map(id =>
-      `<button type="button" class="btn btn--line" data-win="${id}"><span class="nm">${esc(DATA.players[id].name)}</span>${id === row.winner ? "<small>App’s call</small>" : ""}</button>`).join("")}
-      <button type="button" class="btn btn--line none" id="callNone">Not a point</button></div>` : ""}
+  const notCounted = row.ending === "no_point" && group.id !== "reviewed";     // nothing chosen yet, so every field is open
+  const endings = Object.entries(ENDINGS).filter(([id]) => !notCounted || id !== "no_point").map(([id,name]) => option(id, name, row.ending)).join("");
+  const editable = canEdit();
+  const oneTap = group.id !== "reviewed" && canTap(row);
+  panel.innerHTML = `${oneTap ? askHtml(row) : ""}${editable && notCounted ? '<p class="call-ask">Was this a point? Say who served, how it ended and who won.</p>' : ""}
     <label>Jump to a clip<select id="callJump">${clips}</select></label>
     ${editable ? `${oneTap ? `<details class="call-more"><summary>Change the server or how it ended ${CHEV}</summary>` : ""}<form id="callForm">
       <div class="call-fields">
@@ -890,9 +922,7 @@ function renderCallPanel() {
     <p class="muted">Changes update this shared report and player progress. You can undo them under reviewed clips.</p>` : ""}`;
   $("callJump").onchange = e => { W.i = Number(e.target.value); watchSeek(); };
   if (!editable) return;
-  panel.querySelectorAll("[data-win]").forEach(b => b.onclick = () => saveCall(row, {server: row.server, winner: b.dataset.win,
-    ending: b.dataset.win === row.winner ? row.ending : FLIPPED[row.ending]}, true));
-  if ($("callNone")) $("callNone").onclick = () => saveCall(row, {server: null, winner: null, ending: "no_point"}, true);
+  askTaps(panel, row);
   const server = $("callServer"), ending = $("callEnding"), winner = $("callWinner");
   function sync() {
     const type = ending.value;
@@ -914,36 +944,56 @@ function renderCallPanel() {
 }
 async function saveCall(row, decision, goOn = false) {
   if (savingCall) return;
-  const sourceGroup = W.pat.id, at = W.i;
+  const sourceGroup = W.pat.id, at = W.i, inFix = !W.pat.review, shown = W.pat.moments[at];
   savingCall = true;
   wVideo.pause();
-  const feedback = (message, failed) => {
-    const box = $("callFeedback");
+  const feedback = (message, failed, place = "center") => {
+    const box = (inFix && $("fixSaved")) || $("callFeedback");
     if (!box) return;
     box.classList.toggle("problem", failed);
     box.textContent = message;
     box.focus({preventScroll: true});
-    box.scrollIntoView({block: "center"});
+    box.scrollIntoView({block: place});
   };
   try {
     const access = profile.review_access;
-    document.querySelectorAll("#callPanel button").forEach(b => b.disabled = true);
+    document.querySelectorAll("#callPanel button, #fixCall button").forEach(b => b.disabled = true);
     const response = await fetch(`${BACKEND}/api/job/${encodeURIComponent(JOB)}/review`, {
       method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({...access, rally_id:row.rally_id, decision})
     });
     const result = await response.json();
     if (!response.ok) throw Error(result.error || "Couldn't save the call. Try again.");
+    const topFix = () => orderedOf(DATA.players[current].weaknesses)[0];
+    const before = allCalls(profile), topWas = topFix();
     profile = result;
     DATA = shape(profile);
     HAS_INSIGHTS = !!profile.insights;
+    const place = scrollY;
     render();
-    feedback(`${clock(row.moment)} · ${decision ? "Call saved" : "Original restored"}. Report updated.`, false);
+    scrollTo({top: place, behavior: "instant"});        // redrawing must not throw the player to another part of the page
+    // One checked call can show that another didn't fit the score: never change that one silently.
+    const turned = [...allCalls(profile).values()].filter(r => r.rally_id !== row.rally_id && r.winner && before.get(r.rally_id)?.winner && r.winner !== before.get(r.rally_id).winner);
+    const also = turned.length ? ` With that, the score no longer fit ${turned.map(r => `the call at ${clock(r.moment)}, now ${DATA.players[r.winner].name}’s point`).join(", or ")}. Check ${turned.length === 1 ? "it" : "them"} if that looks wrong.` : "";
+    const saved = `${clock(row.moment)} · ${decision ? "Call saved" : "Original restored"}. Report updated.${also}`;
+    if (inFix) {
+      const pat = [...DATA.players[current].weaknesses, ...DATA.players[current].strengths].find(p => p.id === sourceGroup && !p.low_sample);
+      const top = topFix(), newTop = top && topWas && top.id !== topWas.id;
+      const next = pat && !(newTop && topWas.id === sourceGroup) ? pat.moments.findIndex(t => t > shown) : -1;
+      if (next >= 0) await watchOpen(sourceGroup, next);
+      feedback(saved + (newTop ? ` Your #1 fix is now “${you(headlineOf(top))}”.` : pat ? "" : " This fix no longer has enough points to be ranked."), false);
+      return;
+    }
+    if (goOn && reviewGroup(sourceGroup)) {
+      await watchOpen(sourceGroup, Math.min(at, reviewGroup(sourceGroup).rows.length - 1));      // the saved clip has left the group
+      feedback(saved, false, "start");
+      return;
+    }
+    feedback(saved, false);
     if (decision && sourceGroup !== "reviewed") {
       const group = reviewGroup(sourceGroup);
       if (group) {
-        const index = Math.min(at, group.rows.length - 1);      // the saved clip has left the group
-        if (goOn) { $("callFeedback").replaceChildren(); watchOpen(sourceGroup, index); return; }
+        const index = Math.min(at, group.rows.length - 1);
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn btn--line";
@@ -956,7 +1006,7 @@ async function saveCall(row, decision, goOn = false) {
     feedback(e.message || "Check the report before retrying.", true);
   } finally {
     savingCall = false;
-    document.querySelectorAll("#callPanel button").forEach(b => b.disabled = false);
+    document.querySelectorAll("#callPanel button, #fixCall button").forEach(b => b.disabled = false);
   }
 }
 function sureHtml(idp) {
@@ -964,6 +1014,7 @@ function sureHtml(idp) {
   const m = profile.match || {};
   const details = [
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
+    m.cut_minutes && `The video is longer than ${Number(m.cut_minutes)} minutes. This report covers the first ${Number(m.cut_minutes)}.`,
     m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed almost half of the points and named the right winner for 53 of 177 (30%). When it did name a winner, it was right 53 of 89 times (60%), so check every call.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
     "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). Check the clips before acting on a fix."
@@ -1085,6 +1136,11 @@ function barHtml(pl) {
   return barView === "lost" ? stackedBar(lostParts, pl.stats.points_lost, "lost", "lost") : stackedBar(wonParts, pl.stats.points_won, "won", "won");
 }
 
+// Time before the match, said where the points are shown.
+function practiceNote() {
+  const practice = profile.coverage?.practice_s;
+  return practice ? ` The first ${clock(practice)} look like practice and aren't counted.` : "";
+}
 // Point by point: the player's lead after each called point, from the report's own point list.
 function flowHtml(pl) {
   const pts = (profile.points || []).filter((p) => p.winner);
@@ -1106,7 +1162,7 @@ function flowHtml(pl) {
   const mins = Array.from({ length: 5 }, (_, i) => clock(Math.round(end * i / 4)));
   const finish = steps[steps.length - 1][1];
   const say = finish === 0 ? "Ended level" : finish > 0 ? `Ended up ${finish}` : `Ended down ${-finish}`;
-  return `<div class="sh"><h2 class="h-l">Point by point</h2><p>Your lead after each of the ${pts.length} points the app called.</p></div>
+  return `<div class="sh"><h2 class="h-l">Point by point</h2><p>Your lead after each of the ${pts.length} points the app called.${practiceNote()}</p></div>
     <section class="tile flow tone-ball" aria-label="Point by point"><div class="chart">
       <svg viewBox="0 0 640 200" preserveAspectRatio="none" role="img" aria-label="${esc(say)}. Biggest lead ${best}, furthest behind ${-worst}.">
         <defs><clipPath id="ab"><rect width="640" height="100"/></clipPath><clipPath id="be"><rect y="100" width="640" height="100"/></clipPath></defs>
@@ -1138,7 +1194,8 @@ function courtHtml(pl) {
   const watch = moments.length ? `<section class="tile g-video tone-hard" aria-labelledby="wH">
       <div class="vhead"><h2 class="h-m" id="wH">Watch the ${moments.length === 1 ? "point" : `${moments.length} points`}</h2><span class="muted">Tap a time to jump there</span></div>
       <button type="button" class="poster" data-w="${esc(n1.id)}" data-i="0" aria-label="Play the first point"><span><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg></span></button>
-      <div id="watchSlot"></div>
+      <div id="fixSaved" class="call-feedback" tabindex="-1" role="status"></div>
+      <div id="watchSlot"></div><div id="fixCall" class="call-panel hidden"></div>
       <div class="moments">${moments.map((t, i) => `<button type="button" class="tbtn" data-w="${esc(n1.id)}" data-i="${i}" aria-label="Watch the point at ${clock(t)}">${clock(t)}</button>`).join("")}</div>
       ${tryThis ? `<p class="try"><b>Try this next match</b>${esc(tryThis)}</p>` : ""}
     </section>` : "";
@@ -1306,12 +1363,12 @@ async function watchUrl() {
 }
 function watchTitle() {
   const clips = clipsOf(W.pat), n = clips.length;
-  const kind = ["uncertain_serve","first_fault"].includes(W.pat.id) ? "Serve" : ["reviewed","left_out"].includes(W.pat.id) ? "Clip" : "Point";
+  const kind = ["uncertain_serve","first_fault"].includes(W.pat.id) ? "Serve" : ["reviewed","left_out","practice"].includes(W.pat.id) ? "Clip" : "Point";
   $("wPrev").setAttribute("aria-label", "Previous " + kind.toLowerCase());
   $("wNext").setAttribute("aria-label", "Next " + kind.toLowerCase());
   $("wReplay").setAttribute("aria-label", "Replay this " + kind.toLowerCase());
   $("wNextCue").textContent = "Next " + kind.toLowerCase();
-  $("wTitle").innerHTML = `${kind} ${W.i + 1} of ${n} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
+  $("wTitle").innerHTML = `${W.pat.id === "unsure" ? `${n} left to check` : `${kind} ${W.i + 1} of ${n}`} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
   $("wPrev").disabled = W.i === 0;
   $("wNext").disabled = W.i >= n - 1;
   document.querySelectorAll(".tbtn").forEach((b) => b.classList.toggle("on", b.dataset.w === W.pat.id && +b.dataset.i === W.i));
@@ -1389,7 +1446,8 @@ wVideo.addEventListener("timeupdate", () => {
   if (W.ended || t < end || t > end + 3) return;
   wVideo.pause();             // a short stop on the moment, so it's clear a different point comes next (Rudra: 2 seconds)
   W.ended = true;
-  if (W.pat.review || W.i >= clips.length - 1) return;
+  // While the point's winner is still being asked, the next one would take the answer.
+  if (W.pat.review || W.i >= clips.length - 1 || $("fixCall")?.querySelector("[data-win]")) return;
   $("wNextCue").classList.remove("hidden");
   W.next = setTimeout(() => { W.i++; watchSeek(); }, 2000);
 });

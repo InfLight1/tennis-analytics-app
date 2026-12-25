@@ -110,6 +110,22 @@ class Scoring(unittest.TestCase):
         self.assertEqual(both["match"]["points_scored"], view["match"]["points_scored"] + 1)
         self.assertFalse(both["review"]["left_out"])
 
+    def test_practice_stays_left_out_until_a_player_makes_it_a_point(self):
+        base = sample()
+        for attempt in base["_review_basis"]["attempts"]:
+            attempt["practice"] = False
+        first = base["_review_basis"]["attempts"][0]
+        first.update(practice=True, reason="between_points", winner=None, loser=None)
+        base["match"]["cut_minutes"] = 60
+        other = next(a["rally_id"] for a in base["_review_basis"]["attempts"][1:])
+        view = review.project(base, review.change(base, {}, other, choice()))
+        self.assertEqual(view["match"]["cut_minutes"], 60)
+        self.assertGreaterEqual(view["coverage"]["practice_s"], 0)
+        self.assertEqual([r["rally_id"] for r in view["review"]["left_out"] if r.get("practice")], [first["rally_id"]])
+        view = review.project(base, review.change(base, {}, first["rally_id"], choice()))
+        self.assertNotIn("practice_s", view["coverage"])
+        self.assertFalse(any(r.get("practice") for rows in view["review"].values() for r in rows))
+
     def test_patterns_clip_and_side_after_changeover(self):
         base = sample()
         edits = review.change(base, {}, 3, choice("wide", P2, P1))

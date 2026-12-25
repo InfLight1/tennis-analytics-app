@@ -25,10 +25,12 @@
             style="width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line-2,#C3CBCF);background:var(--tile-2,#F4F6F7);color:inherit;box-sizing:border-box">
           <button type="submit" style="margin-top:12px;width:100%;font:inherit;font-weight:700;padding:10px;border:0;
             border-radius:999px;background:#C6DA2C;color:#0F1A14;cursor:pointer;min-height:48px">Continue</button>
+          <button type="button" style="margin-top:6px;width:100%;font:inherit;font-size:.95rem;border:0;background:none;color:inherit;cursor:pointer;min-height:48px">Not now</button>
           ${session() ? "" : `<a href="/account" style="display:block;margin-top:12px;text-align:center;color:inherit;font-size:.95rem">On a team? Sign in instead</a>`}</form>`;
       document.body.appendChild(box);
       const input = box.querySelector("input");
       input.focus();
+      box.querySelector("button[type=button]").addEventListener("click", () => { box.remove(); asking = null; resolve(null); });
       box.querySelector("form").addEventListener("submit", (e) => {
         e.preventDefault();
         code = input.value.trim();
@@ -134,7 +136,8 @@
     if (!code && !session() && needsAccount(url)) return realFetch(url, opts);
     // creating a team and watching match video always need the passcode, even for someone signed in
     const needsCode = /\/api\/(auth\/create-team|watch\/|ball\/)/.test(String(url instanceof Request ? url.url : url));
-    if (!code && (!session() || needsCode)) await ask(false);
+    const notNow = () => new Response(JSON.stringify({ error: "This needs the app passcode. Ask your coach or whoever set up your team." }), { status: 401, headers: { "Content-Type": "application/json" } });
+    if (!code && (!session() || needsCode) && await ask(false) === null) return notNow();
     for (;;) {
       const headers = new Headers(opts.headers || {});
       if (code) headers.set("X-Passcode", code);
@@ -148,7 +151,7 @@
       }
       code = null;
       try { localStorage.removeItem(KEY); } catch (e) {}
-      await ask(true);
+      if (await ask(true) === null) return notNow();
     }
   };
 

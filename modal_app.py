@@ -593,8 +593,7 @@ def run_cpu_pipeline_remote(job_id: str):
                                                 "All counts describe only the remaining footage.")
     cut = _read_json(f"{p['job_dir']}/{CUT_NAME}")
     if cut:
-        profile["coverage"]["notes"].insert(0, f"Your video is {cut['minutes']} minutes long. "
-                                            f"The report covers the first {MAX_VIDEO_MINUTES}.")
+        profile["match"]["cut_minutes"] = MAX_VIDEO_MINUTES
     if video_fps and video_frames:
         profile["match"]["length_s"] = int(video_frames / video_fps)
     with open(p["profile_json_path"], "w", encoding="utf-8") as f:
@@ -860,7 +859,8 @@ def _checked_status(job_id, status, now):
 def _retry_analysis(job_id, status):
     """Analyze a failed match again from the saved video and court marking. False when a second tap got here late."""
     store = _dispatches()
-    failed_run = f"retry-{(status.get('stage_times') or {}).get('queued', 0)}"      # each run is tried again once
+    # Each run is tried again once: runs differ by when they were queued, or by their number.
+    failed_run = f"retry-{(status.get('stage_times') or {}).get('queued', 0)}-{status.get('tries', 1)}"
     if not _claim(job_id, failed_run):
         return False
     try:
