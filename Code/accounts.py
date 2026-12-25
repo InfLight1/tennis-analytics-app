@@ -195,6 +195,11 @@ class Accounts:
     # ── reports ──────────────────────────────────────────────────────────
     def set_owner(self, job_id, username):
         self.s[f"owner:{job_id}"] = username
+        self.s[f"uploads:{username}"] = [*(j for j in self.s.get(f"uploads:{username}", []) if j != job_id), job_id][-20:]
+
+    def recent_uploads(self, username):
+        """The last matches this person uploaded or filmed that are still theirs, newest first."""
+        return [j for j in reversed(self.s.get(f"uploads:{username}", [])) if self.owner(j) == username]
 
     def owner(self, job_id):
         return self.s.get(f"owner:{job_id}")
@@ -369,7 +374,7 @@ class Accounts:
             team["players"] = others
             team["coaches"] = [c for c in team.get("coaches", []) if c != name]
             self.s[f"team:{team['id']}"] = team
-        for key in (f"user:{name}", f"jobs:{name}", f"push:{name}"):
+        for key in (f"user:{name}", f"jobs:{name}", f"push:{name}", f"uploads:{name}"):
             if key in self.s:
                 del self.s[key]
         return lost

@@ -590,12 +590,13 @@ html[data-app] .match-guide,html[data-app] .match-heading{display:none}
         <p class="step-done-note">✓ Court marked.</p>
       </li>
       <li class="step is-upcoming" data-step="3">
-        <h3 class="step-title"><span class="step-n" id="badge3">3</span>Analysing the match</h3>
+        <h3 class="step-title"><span class="step-n" id="badge3">3</span>Analyzing the match</h3>
         <p>A 15-minute match takes about 10 minutes. You can close this page: the report will appear under <a href="#reports">My reports</a>.</p>
         <div class="step-body hidden" id="processingPanel">
           <div class="stage-track" id="stageTrack"></div>
           <div id="statusLine" role="status">Starting…</div>
           <div class="elapsed num" id="elapsedLine"></div>
+          <button type="button" class="btn btn-primary hidden" id="retryBtn">Try again</button>
         </div>
       </li>
     </ol>
@@ -1174,8 +1175,7 @@ $("uploadBtn").addEventListener("click", async () => {
   if (!p) {
     const minutes = await videoMinutes(file);
     if (minutes && minutes > MAX_VIDEO_MINUTES) {
-      alert(`This video is ${Math.round(minutes)} minutes long. The limit is ${MAX_VIDEO_MINUTES} minutes; please trim it and try again.`);
-      return;
+      if (!confirm(`This video is ${Math.round(minutes)} minutes long. The report will cover the first ${MAX_VIDEO_MINUTES}.\n\nUpload it now? To choose another part, cancel and trim the video first.`)) return;
     }
   }
   upload = { file, jobId: p ? p.jobId : null, running: false, paused: false, failed: false, t0: Date.now() };
@@ -1937,7 +1937,8 @@ function startPolling() {
       } else if (data.stage === "error") {
         clearInterval(pollTimer);
         $("statusLine").classList.add("error");
-        $("statusLine").textContent = `Error: ${data.message}`;
+        $("statusLine").textContent = data.message;
+        $("retryBtn").classList.toggle("hidden", !data.can_retry);
       }
     } catch (e) {
       $("statusLine").classList.add("error");
@@ -1945,6 +1946,17 @@ function startPolling() {
     }
   }, 4000);
 }
+
+$("retryBtn").addEventListener("click", async () => {
+  $("retryBtn").disabled = true;
+  const res = await Site.retryAnalysis(jobId);
+  $("retryBtn").disabled = false;
+  if (!res.ok) { $("statusLine").textContent = res.error; return; }
+  $("retryBtn").classList.add("hidden");
+  $("statusLine").classList.remove("error");
+  $("statusLine").textContent = "Starting…";
+  startPolling();
+});
 
 // ── My reports: this device's jobs, newest first, with live status ────
 function reportHref(job) {
@@ -2041,6 +2053,14 @@ renderReports();
     upload.parentNode.insertBefore(reports, upload);
   }
 })();
+
+// "Mark the court" on the dashboard: straight to the marking of that match.
+const continueJob = new URLSearchParams(location.search).get("continue");
+if (continueJob && !appMarking) {
+  $("resumeJobId").value = continueJob;
+  $("resumeBtn").click();
+  $("calibratePanel").scrollIntoView({ behavior: "instant", block: "center" });
+}
 
 if (appMarking) (async () => {
   const q = new URLSearchParams(location.search);

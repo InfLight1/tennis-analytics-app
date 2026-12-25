@@ -91,6 +91,13 @@
       inputs.forEach((i) => i && i.setAttribute("list", "teamNames"));
       return true;
     },
+    // A match whose analysis failed: start it again from the video and marking already on the server.
+    async retryAnalysis(job) {
+      const res = await fetch(`/api/job/${encodeURIComponent(job)}/retry`, { method: "POST" }).catch(() => null);
+      if (!res) return { ok: false, error: "Couldn't reach the server. Check the connection and try again." };
+      const data = await res.json().catch(() => ({}));
+      return res.ok ? { ok: true } : { ok: false, error: data.error || `The server said ${res.status}.` };
+    },
     // Delete a report for good (report, stats and its video on the server), then drop it here.
     async deleteReport(job) {
       const res = await fetch(`/api/job/${encodeURIComponent(job)}`, { method: "DELETE" });

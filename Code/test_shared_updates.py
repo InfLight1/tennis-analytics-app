@@ -50,8 +50,9 @@ class SharedUpdates(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 modal_app._prepare_upload(parts, dest, 7)
             self.assertFalse(dest.exists())
-            with patch.object(modal_app, "_video_minutes", return_value=modal_app.MAX_VIDEO_MINUTES+2):
-                modal_app._prepare_upload(parts, dest, 4)
+            with patch.object(modal_app, "_video_minutes", return_value=modal_app.MAX_VIDEO_MINUTES+2), \
+                    patch.object(modal_app, "_to_video", return_value=(0, 0)), self.assertRaises(RuntimeError):
+                modal_app._prepare_upload(parts, dest, 4)      # too long, and can't be shortened
             self.assertFalse(dest.exists())
 
             def check_pending(path):

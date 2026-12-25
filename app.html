@@ -51,6 +51,12 @@
 .well .pips{margin-top:8px}
 .well .pips i{width:13px;height:13px}
 
+.waiting{list-style:none;margin:28px 0 0;padding:4px 24px}
+.waiting li{display:flex;align-items:center;justify-content:space-between;gap:4px 20px;flex-wrap:wrap;padding:12px 0}
+.waiting li+li{border-top:1px solid var(--line)}
+.waiting b{overflow-wrap:anywhere}
+.waiting span{display:block;color:var(--ink-2)}
+.waiting .bad{color:var(--lost)}
 .matches{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
 .match{display:grid;gap:8px;height:100%;align-content:start}
 .match .who{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
@@ -262,6 +268,25 @@ function numbers(p) {
     </div></section>`;
 }
 
+// Uploads that aren't among the matches yet, each with what happens next.
+const WAITING = {
+  working: ["We're working on this match.", "See progress"],
+  failed: ["The report didn't finish.", "Try again"],
+  lost: ["This match couldn't be finished. Please send the video again.", "New match"],
+  unmarked: ["The video is here. Mark the court to start.", "Mark the court"],
+  not_sent: ["The recording didn't finish sending. Open New match on the phone that filmed it.", "New match"],
+  not_yours: ["The report is ready, but your name isn't on it, so it doesn't count toward your numbers.", "Open report"],
+};
+const waitingLink = (w) => w.state === "unmarked" ? `/new?continue=${encodeURIComponent(w.job_id)}` : w.state === "not_sent" ? "/new#record" : w.state === "lost" ? "/new" : Site.reportUrl(w.job_id);
+function waitingHtml(list) {
+  if (!list || !list.length) return "";
+  return `<ul class="tile waiting" aria-label="Matches without a report in your numbers">${list.map((w) => {
+    const [line, act] = WAITING[w.state];
+    return `<li><div><b>${w.names.length ? w.names.map(esc).join(" vs ") : "Match"}</b><span class="${["failed", "lost", "not_sent"].includes(w.state) ? "bad" : ""}">${line}</span></div>
+      <a class="link" href="${waitingLink(w)}">${act}</a></li>`;
+  }).join("")}</ul>`;
+}
+
 function restHtml(p, latest) {
   if (VIEW === "matches") return latest ? `<ul class="matches">${p.matches.slice().reverse().map(matchCard).join("")}</ul>`
     : `<section class="tile" style="margin-top:20px"><p class="muted">Your matches will show up here after your first report.</p></section>`;
@@ -284,13 +309,22 @@ function restHtml(p, latest) {
     ${numbers(p)}`;
 }
 
+let shown = "", refresh = null;
+const refreshSoon = () => { clearTimeout(refresh); refresh = setTimeout(showProgress, 60000); };
 async function showProgress() {
-  const res = await fetch("/api/progress");
-  const p = await res.json().catch(() => ({}));
-  if (!res.ok) { $("fixTile").innerHTML = `<p class="muted">${esc(p.error || "Couldn't load your matches. Try again in a moment.")}</p>`; return; }
+  const res = await fetch("/api/progress").catch(() => null);
+  const p = res ? await res.json().catch(() => ({})) : {};
+  if (!res || !res.ok) {
+    if (shown) refreshSoon();                   // what's on the page is still right: ask again later
+    else $("fixTile").innerHTML = `<p class="muted">${esc(p.error || "Couldn't load your matches. Try again in a moment.")}</p>`;
+    return;
+  }
+  if ((p.waiting || []).some((w) => w.state === "working")) refreshSoon();
+  if (JSON.stringify(p) === shown) return;      // nothing new: leave the page as the player has it
+  shown = JSON.stringify(p);
   const latest = p.matches[p.matches.length - 1];
   $("fixTile").innerHTML = fixTile(p, latest);
-  $("rest").innerHTML = restHtml(p, latest);
+  $("rest").innerHTML = waitingHtml(p.waiting) + restHtml(p, latest);
   if (location.hash === "#matches") $("matches")?.scrollIntoView();
 }
 // Win/Loss: set from the score or points; the player can change it (videos often stop before the match ends).
@@ -302,7 +336,8 @@ $("rest").addEventListener("click", async (e) => {
   fd.set("job_id", b.dataset.job);
   fd.set("result", b.dataset.result);
   await fetch("/api/me/result", { method: "POST", body: fd }).catch(() => {});
-  showProgress();
+  await showProgress();
+  b.disabled = false;
 });
 
 (async () => {

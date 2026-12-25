@@ -362,8 +362,8 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         "notes": [
             f"Called a winner for {decided} of {len(candidates)} possible points. "
             "Points without a winner are excluded from win and loss totals.",
-            f"{len(unconfirmed)} missed serves couldn't be confirmed as first or second serves, so they aren't counted as "
-            f"double faults or lost points.",
+            *([f"{len(unconfirmed)} missed serve{'s' if len(unconfirmed) > 1 else ''} couldn't be told apart as first or second, "
+               "so no double fault or lost point is counted for that."] if len(unconfirmed) else []),
             "In/out calls for balls landing on the far half of the court are less precise "
             "(positions there can be off by up to about a metre), so depth placement on that side is not shown.",
             "Where a player stands is only measured while they're at the end closest to the camera.",

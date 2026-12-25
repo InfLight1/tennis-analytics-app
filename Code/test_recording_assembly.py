@@ -12,11 +12,13 @@ Safari and Android Chrome record), cuts them into uneven pieces, and checks:
 2. Two parts (MP4) -> both joined end to end.
 3. One part, WebM -> readable video.
 4. A broken second part is skipped; the good part still comes through.
+5. A match over the length limit keeps its first part.
 
 Needs ffmpeg on the PATH (skips otherwise). Run directly:
     python Code/test_recording_assembly.py
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -85,6 +87,25 @@ def run_case(name, recordings, broken_last=False):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def long_match():
+    """A match over the limit keeps its first part instead of being refused, and says how long it was."""
+    work, limit = tempfile.mkdtemp(), modal_app.MAX_VIDEO_MINUTES
+    try:
+        path = os.path.join(work, "video.mp4")
+        make_recording(path, "mp4")
+        modal_app.MAX_VIDEO_MINUTES = 1 / 60
+        untouched = modal_app._within_limit(path, 1, work) == 1 and not os.path.exists(os.path.join(work, modal_app.CUT_NAME))
+        kept = modal_app._within_limit(path, 75, work)
+        ok = untouched and 0.9 < kept * 60 < SECONDS - 0.5 and abs(frames_of(path) / FPS - kept * 60) < 0.1
+        with open(os.path.join(work, modal_app.CUT_NAME)) as f:
+            ok = ok and json.load(f) == {"minutes": 75} and sorted(os.listdir(work)) == [modal_app.CUT_NAME, "video.mp4"]
+        print(f"{'PASS' if ok else 'FAIL'}  a match over the limit keeps its first part ({kept * 60:.1f} s of {SECONDS})")
+        return ok
+    finally:
+        modal_app.MAX_VIDEO_MINUTES = limit
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     if not shutil.which("ffmpeg"):
         print("SKIP: ffmpeg not found")
@@ -94,5 +115,6 @@ if __name__ == "__main__":
         run_case("two parts, MP4", ["mp4", "mp4"]),
         run_case("one part, WebM", ["webm"]),
         run_case("broken second part skipped", ["mp4", "mp4"], broken_last=True),
+        long_match(),
     ]
     sys.exit(0 if all(results) else 1)

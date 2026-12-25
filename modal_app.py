@@ -1,225 +1,22 @@
 """
-Modal app for the Tennis Performance pipeline.
+The Advantage AI server: web pages, uploads, accounts, and the match pipeline, on Modal.
 
-Images (built + smoke-tested 2026-09-22, unchanged here):
-  - gpu_image: detection.py only (torch/ultralytics on CUDA 12.8)
-  - cpu_image: every other stage (transform, analysis, shot_type,
-    player_identity, rally_outcomes, scoring, match_stats, prioritization,
-    report)
+Pages and API: web_app. A match goes through run_full_job_remote:
+  to_pipeline_fps_remote   the video at 30 pictures a second
+  detect_chunk_remote      ball and player boxes, in parallel GPU pieces (detection.py)
+  camera_path_remote       how the phone moved after the court was marked (camera_steady.py)
+  merge_detection_remote   the pieces put together
+  run_cpu_pipeline_remote  hits, bounces, points and winners (point_finder.py), then the report and the tips.
+                           A court the 3D step can't read uses the older 2D one (analysis.py).
+make_watch_copy_remote makes the small video the report plays.
 
-This version wires the REAL, validated pipeline -- the chain built by
-run_real_report.py / run_scoring_chain.py, NOT main.py's stage sequence.
-main.py still calls player_id.py's assign_player_ids() (KMeans identity),
-the approach the 2026-09-10 session found architecturally broken (10-18
-ID churn, confirmed not fixable by buffer size) and replaced with the
-near/far + player_identity.py + scoring.py swap-parity approach. main.py
-was never updated after that pivot, so it is NOT used as the basis here.
+Files, on the shared volume (/data): models/<name>.pt and one folder per match, jobs/<job_id>/ (see _job_paths).
+status.json there says how far a match is; the pages ask for it.
 
-Real pipeline wired below:
-    detection.py (GPU)
-      -> transform.py
-      -> analysis.py (FRAME_HEIGHT auto-detected per job -- see note below)
-      -> shot_type.py            [INCLUDED PER REQUEST -- see flag below]
-      -> player_identity.py      (Pass 1: track_id -> near/far per rally)
-      -> rally_outcomes.py       (winner/loser/server, derived from player_side)
-      -> scoring.py              (Pass 2: near/far -> stable player_1/player_2)
-      -> match_stats.py / prioritization.py / report.py
-
-*** shot_type.py FLAG ***
-shot_type.py (serve/volley/groundstroke) was built and validated ONLY
-against synthetic data in Week 3 -- it was never wired into
-run_real_report.py/run_scoring_chain.py, and had never been run against
-real footage until this session. Included here per explicit request.
-
-Running it against the real 40-min video's rally_events.csv (2026-09-23)
-found a real bug: the original design used hit-event geometry (distance
-from net) as the PRIMARY volley/groundstroke label, with a bounce-since-
-last-hit check as a secondary cross-check. On real data these disagreed
-on 62.2% of non-serve hits -- VOLLEY_ZONE_HALF_WIDTH_CM turned out to
-cover nearly the whole forecourt, so most groundstrokes were being
-mislabeled as volleys (141 volley vs 52 groundstroke -- implausible for
-real baseline rally footage). Fixed by swapping which signal is primary:
-bounce-since-last-hit (a volley is BY DEFINITION struck before the ball
-bounces -- structural, not a proxy) now drives the label; geometry is
-now the secondary cross-check. Re-run on the same real data: 128
-groundstroke / 65 volley / 102 serve -- a far more plausible split.
-
-Still, NEITHER signal is ground truth -- there is no manually-verified
-shot-type dataset for this project (label_ground_truth.py only logs
-bounce/hit/net timing). The disagreement rate (unchanged at 62.2%, since
-it's symmetric either way) is now a signal that VOLLEY_ZONE_HALF_WIDTH_CM
-itself needs re-deriving, not a signal about which label to trust. The
-report's "shot_type_status" field says this plainly -- treat these
-counts as a real improvement over the old code, not as validated.
-
-*** FRAME_HEIGHT per-job fix ***
-analysis.py's get_bounce_prominence/get_hit_prominence/
-get_player_proximity_margin all default frame_height to config.FRAME_HEIGHT
-as a FUNCTION-DEFINITION-TIME default -- mutating config.FRAME_HEIGHT after
-analysis.py is first imported does NOT change already-bound defaults
-(Python evaluates default args once, at def time). This is exactly the
-class of bug that caused the 2026-09-19 near-total-data-loss incident
-(2160p-fit thresholds silently applied to 1080p footage). Since Modal jobs
-will process videos of whatever resolution the user uploads, this file
-detects each job's real resolution via cv2 and reloads analysis.py AFTER
-setting config.FRAME_HEIGHT, so the defaults rebind correctly per job.
-
-Storage layout on the shared Volume (VOLUME_PATH = "/data"):
-  /data/models/<ball_model_name>       -- your trained tennis ball detector
-  /data/models/<player_model_name>     -- generic YOLOv8 person detector
-  /data/jobs/<job_id>/input/video.mp4
-  /data/jobs/<job_id>/perspective_matrix.npy
-  /data/jobs/<job_id>/birdeye_check.jpg
-  /data/jobs/<job_id>/status.json                  (polled by the demo UI)
-  /data/jobs/<job_id>/raw_detection.csv
-  /data/jobs/<job_id>/ball_candidates_debug.csv     (NEW -- see below)
-  /data/jobs/<job_id>/match_data.csv
-  /data/jobs/<job_id>/rally_events.csv
-  /data/jobs/<job_id>/rally_events_resolved.csv   (Pass 1 output)
-  /data/jobs/<job_id>/rally_events_stable.csv      (Pass 2 output, + shot_type)
-  /data/jobs/<job_id>/match_report.json
-  /data/jobs/<job_id>/match_report.txt
-  /data/jobs/<job_id>/diagnose_<start>_<end>.csv    (NEW -- see
-                                                      diagnose_frame_range_remote)
-
-*** DEMO WEB UI, added 2026-09-23 ***
-Built the actual upload -> calibrate -> process -> report flow, end to end,
-for the demo. This is the piece that was "designed but not built" as of
-2026-09-20 -- it's built now, via a FastAPI app served as a Modal web
-endpoint (see `web_app` below), plus a single-file HTML page
-(calibration_demo.html, delivered alongside this file) that:
-  1. Uploads a video (POST /api/upload) -> gets back a job_id and the
-     first frame.
-  2. Shows that frame and walks the user through clicking the 7 court
-     reference points in calibration.py's EXTENDED_POINT_LABELS order,
-     using its own CLICK_INSTRUCTIONS text so the two never drift apart.
-  3. Submits the clicks (POST /api/calibrate) -> this builds the
-     perspective transform AND kicks off detection + the full CPU
-     pipeline in the background (run_full_job_remote.spawn()) -- the
-     endpoint returns immediately, it does not block on the ~minutes of
-     processing.
-  4. Polls GET /api/status/{job_id} every few seconds -- status.json
-     tracks stage: uploaded -> calibrated -> detecting -> analyzing ->
-     done | error. On "done" the response includes the full report JSON
-     (report + shot_type_summary + shot_type_status, same shape as
-     run_cpu_pipeline_remote's own output).
-
-Deploy with `modal deploy modal_app.py`, copy the printed web_app URL
-into calibration_demo.html's BACKEND_URL constant (top of the <script>
-block), then open that HTML file directly in a browser -- no separate
-frontend hosting needed for a demo.
-
-Known limitations, worth stating before a live demo rather than
-discovering mid-recording:
-  - No auth on these endpoints -- fine for a demo on a private URL,
-    NOT fine to leave deployed long-term.
-  - Ball/player model names are hardcoded defaults
-    (tennis_ball_best.pt / yolo26s.pt) in both the HTML and
-    run_full_job_remote's signature -- upload your models under those
-    exact names (see the CLI commands at the bottom of this docstring),
-    or pass different names via the (optional) model-name fields in the
-    HTML form.
-  - The click UI trusts the user to click points in order and does not
-    re-verify them against the video (e.g. no zoom/pan, no "redo last
-    point" beyond a full reset) -- fine for a controlled demo recording,
-    not yet a polished end-user tool.
-  - A cold GPU container (first request after idle) adds real startup
-    time before detection actually starts -- worth a test run before
-    recording so the demo's pacing isn't a surprise.
-
-NOT included in this pass (explicitly out of scope, flagged not silently
-skipped):
-  - court_coverage(): still explicitly skipped (player_csv=None), same as
-    run_real_report.py -- it groups by raw track_id with no rally-id
-    context and needs its own rally-aware rewrite (open item, ??9).
-
-*** SETUP, before the first demo run ***
-1. Upload your trained models to the volume (one-time, from your machine):
-     modal volume put tennis-perf-storage path/to/best.pt models/tennis_ball_best.pt
-     modal volume put tennis-perf-storage Code/yolo26s.pt models/yolo26s.pt
-   (Match these filenames to the "Ball model filename"/"Player model
-   filename" fields in calibration_demo.html, or change either side to
-   match.)
-2. Deploy:
-     modal deploy modal_app.py
-   Copy the printed web_app URL (ends in .modal.run).
-3. Open calibration_demo.html in a browser, paste that URL into the
-   "Backend URL" field, upload a video, click the 7 points, submit, watch
-   it process, read the report.
-
-*** UPLOAD FIX, 2026-09-24 ***
-/api/upload previously did `f.write(await file.read())` (read the whole
-body into memory, THEN write it) followed by a synchronous `volume.commit()`
--- for a ~1.4GB video this created a multi-minute window where the HTTP
-connection sat completely idle (no bytes flowing either direction) while
-the server wrote the file and synced the volume. A real browser upload
-(via the demo HTML) consistently showed the client finishing the send
-(100% progress) and then getting a bare network-error/connection-drop
-before any response came back -- consistent with something on the network
-path (router NAT, VPN, ISP) killing an idle connection during that
-post-upload window. curl succeeded because (in the sessions tested) the
-commit happened to be fast enough not to trip whatever idle timeout was
-in play, not because the underlying issue wasn't real.
-
-Fixed two ways:
-  1. Stream the incoming file to disk in chunks (`await file.read(chunk_size)`
-     in a loop) instead of reading the whole body into memory first --
-     avoids an extra, slow, memory-heavy read-then-write pass after all
-     bytes have already arrived.
-  2. Run `volume.commit()` in a background thread and stream small
-     keep-alive bytes back to the client while it runs, via a
-     StreamingResponse. This keeps the connection demonstrably active
-     (bytes flowing) for the whole commit duration, rather than sitting
-     fully idle -- which is what a NAT/VPN/proxy is most likely to kill.
-No client-side change is needed: calibration_demo.html's XHR-based upload
-already just JSON.parses the response body once the request completes,
-and a leading run of keep-alive bytes/whitespace before the JSON payload
-parses fine.
-
-*** UPLOAD FIX PART 2, 2026-09-25 ***
-A subsequent real upload attempt stalled mid-transfer (77%) with the
-Modal logs showing only OPTIONS preflight requests -- each with several
-seconds of wall-clock duration but ~100ms of actual execution -- and no
-POST /api/upload entry at all, meaning the real request either never
-started cleanly or hit a cold container spin-up gap. Two changes:
-  1. web_app now sets min_containers=1, keeping a container warm so
-     /api/upload doesn't have to cold-start on the request that matters
-     -- removes the multi-second acquisition gap seen in the logs before
-     the real POST is even accepted.
-  2. The upload loop now logs progress roughly every 100 MB written, so
-     if a transfer stalls or dies again, Modal's logs show exactly how
-     far it got instead of nothing at all.
-
-*** DEPTH-ADAPTIVE BALL-TRACK FILTER, added this session ***
-detection.py's ball-track displacement filter (accept/reject a candidate
-point as "real ball motion" vs "near-static") is now depth-adaptive
-(BALL_TRACK_MIN_DISPLACEMENT_NEAR_PX/FAR_PX in config.py), same pattern
-as analysis.py's existing bounce/hit-prominence and player-proximity-
-margin thresholds. See config.py/detection.py for the full rationale.
-run_detection_remote below now also always writes a
-ball_candidates_debug.csv per job (post-stitch candidate points, with
-each point's depth-adjusted threshold and accept/reject decision) so this
-can be tuned/audited offline without a GPU rerun per attempt -- pull it
-with `modal volume get`.
-
-*** LOW-CONFIDENCE FRAME-RANGE DIAGNOSTIC, added this session ***
-Ground-truth comparison on job 76a383379d90 found the depth-adaptive
-filter fix (above) had ZERO effect on the specific frame ranges where
-real events were missing (e.g. 298-386, 954-2207 -- raw detection counts
-in both ranges were byte-for-byte identical before/after the fix). That
-rules out the displacement filter as the cause for THIS clip's problem
-and points upstream, to whether the ball model is generating ANY
-candidates there at all, independent of the production confidence
-threshold. diagnose_frame_range_remote (new, below) reruns just the ball
-model over a given frame range at a much lower confidence (default 0.02)
-and dumps every raw box it finds, with no tracking/filtering applied at
-all -- same purpose as the project's own diagnose_ball_candidates.py from
-the 2026-09-09 session, just runnable on Modal against a job already on
-the volume. Reads the video SEQUENTIALLY from frame 0 (not cap.set()
-seeking) per the project's own 2026-09-09 finding that per-frame seeking
-produces different frame content than production on fast motion --
-inference is only actually run once start_frame is reached, so this
-costs a bit of extra decode time but not extra GPU inference time.
+Setup: put the models on the volume once, then deploy.
+  modal volume put tennis-perf-storage <weights>/best.pt models/tennis_ball_motion.pt
+  modal volume put tennis-perf-storage Code/yolo26s.pt models/yolo26s.pt
+  modal deploy modal_app.py
 """
 
 import json
@@ -276,6 +73,7 @@ cpu_image = (
 # "app-passcode-test", so changing it never touches the live app's passcode.
 PASSCODE_SECRET = os.environ.get("PASSCODE_SECRET", "app-passcode")
 MAX_VIDEO_MINUTES = 60
+CUT_NAME = "cut.json"          # how long a match was before its end was left out
 
 # --- GPU image: adds ultralytics + torch (CUDA build) on top of a CUDA base ---
 gpu_image = (
@@ -357,12 +155,9 @@ def _import_pipeline():
 
     Deliberately does NOT import detection.py -- it does `import
     supervision` at module level, which only exists in gpu_image.
-    cpu_image (used by run_cpu_pipeline_remote, run_calibration_remote,
-    and web_app) does not have supervision/ultralytics/torch installed,
-    so importing detection here would crash every CPU-image function on
-    startup. Caught by a local `.local()` test of web_app before this was
-    ever deployed -- see run_detection_remote for the one place detection
-    is actually imported, on gpu_image where its deps exist.
+    cpu_image (used by run_cpu_pipeline_remote and web_app) does not have
+    supervision/ultralytics/torch installed, so importing detection here
+    would crash every CPU-image function on startup.
     """
     import sys
     if "/root/Code" not in sys.path:
@@ -398,177 +193,6 @@ def _read_json(path, default=None):
 
 
 # ---------------------------------------------------------------------------
-# Stage 0: calibration (CPU, run once per camera setup / per job if the
-# angle changed). Takes already-collected click coordinates -- see the
-# module docstring's "DEMO WEB UI" section for how the click UI supplies
-# them.
-# ---------------------------------------------------------------------------
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume})
-def run_calibration_remote(job_id: str, clicked_points_px: dict):
-    mods = _import_pipeline()
-    p = _job_paths(job_id)
-    os.makedirs(os.path.dirname(p["matrix_path"]), exist_ok=True)
-
-    M = mods["calibration"].build_perspective_transform(
-        clicked_points_px=clicked_points_px,
-        video_path=p["video_path"],
-        matrix_path=p["matrix_path"],
-        birdeye_check_path=p["birdeye_check_path"],
-        display=False,  # headless -- see calibration.py's own docstring for this flag
-    )
-    volume.commit()
-    return {"matrix_path": p["matrix_path"], "matrix_shape": list(M.shape)}
-
-
-# ---------------------------------------------------------------------------
-# Stage 1: detection (GPU). The one stage that needs CUDA.
-# ---------------------------------------------------------------------------
-@app.function(image=gpu_image, gpu="T4", volumes={VOLUME_PATH: volume}, timeout=10800)  # 3h: 4K footage now runs the ball model at imgsz 2560 (config.ball_inference_imgsz), ~3-4x slower per frame
-def run_detection_remote(job_id: str, ball_model_name: str, player_model_name: str,
-                          ball_conf: float = None):
-    """
-    ball_conf : float, optional
-        Overrides detection.py's own default (config.BALL_CONF_THRESHOLD,
-        0.3) for JUST this call -- doesn't touch config.py, doesn't change
-        behavior for any other job or any run that omits this argument.
-        Added so that if diagnose_frame_range_remote's low-confidence scan
-        shows real candidates sitting below 0.3 in a dead zone, you can
-        immediately rerun production detection at a lower value from the
-        command line (`--ball-conf 0.15`, say) without waiting on another
-        code edit/redeploy cycle. NOT yet validated against real data --
-        treat any run using this as an experiment, not a default.
-    """
-    import sys
-    if "/root/Code" not in sys.path:
-        sys.path.insert(0, "/root/Code")
-    import detection  # only imported here -- needs supervision/torch/ultralytics,
-                       # which only exist in gpu_image (see _import_pipeline's docstring)
-
-    p = _job_paths(job_id)
-
-    ball_model_path = f"{MODELS_DIR}/{ball_model_name}"
-    player_model_path = f"{MODELS_DIR}/{player_model_name}"
-    for path in (ball_model_path, player_model_path, p["video_path"]):
-        if not os.path.exists(path):
-            raise FileNotFoundError(
-                f"{path} not found on the volume -- upload it first "
-                f"(see the local_entrypoint's upload step)."
-            )
-
-    os.makedirs(p["job_dir"], exist_ok=True)
-    kwargs = dict(
-        video_path=p["video_path"],
-        ball_model_path=ball_model_path,
-        player_model_path=player_model_path,
-        raw_csv_path=p["raw_csv_path"],
-        # NEW -- always dump the post-stitch candidate pool for this job.
-        # Cheap (one extra CSV write of data already computed in memory)
-        # and turns "why did coverage not improve here" from a guess into
-        # something checkable without a second GPU pass.
-        debug_dump_path=p["ball_candidates_debug_path"],
-    )
-    if ball_conf is not None:
-        print(f"[job {job_id}] overriding ball_conf to {ball_conf} "
-              f"(production default is config.BALL_CONF_THRESHOLD) -- experimental")
-        kwargs["ball_conf"] = ball_conf
-    detection.run_detection(**kwargs)
-    volume.commit()
-    return {
-        "raw_csv_path": p["raw_csv_path"],
-        "ball_candidates_debug_path": p["ball_candidates_debug_path"],
-        "ball_conf_used": ball_conf if ball_conf is not None else "config.BALL_CONF_THRESHOLD (default)",
-    }
-
-
-# ---------------------------------------------------------------------------
-# NEW this session -- low-confidence, no-tracking, no-filtering diagnostic
-# over a specific frame range. Answers "does the ball model see anything
-# here AT ALL" independent of the production confidence threshold, the
-# displacement filter, or ByteTrack -- separate question from
-# run_detection_remote's own dump above, which only shows candidates that
-# already cleared ball_conf (0.3 by default) and got tracked. See module
-# docstring for why this was needed (the depth-adaptive filter fix showed
-# zero effect on the specific frame ranges where events are missing).
-#
-# Reads the video SEQUENTIALLY from frame 0, per the project's own
-# 2026-09-09 finding that cap.set()-based per-frame seeking can return
-# different frame content than production's sequential read, especially
-# on fast motion -- inference only actually runs once start_frame is
-# reached, so this costs extra decode time, not extra GPU time.
-#
-# Usage:
-#   modal run modal_app.py::diagnose_frame_range_remote --job-id <id> \
-#       --ball-model-name tennis_ball_best.pt --start-frame 298 --end-frame 386
-# ---------------------------------------------------------------------------
-@app.function(image=gpu_image, gpu="T4", volumes={VOLUME_PATH: volume}, timeout=1800)
-def diagnose_frame_range_remote(
-    job_id: str,
-    ball_model_name: str,
-    start_frame: int,
-    end_frame: int,
-    low_conf: float = 0.02,
-    imgsz: int = 1280,
-):
-    import cv2
-    import pandas as pd
-    from ultralytics import YOLO
-
-    p = _job_paths(job_id)
-    ball_model_path = f"{MODELS_DIR}/{ball_model_name}"
-    if not os.path.exists(ball_model_path):
-        raise FileNotFoundError(f"{ball_model_path} not found on the volume.")
-    if not os.path.exists(p["video_path"]):
-        raise FileNotFoundError(f"{p['video_path']} not found on the volume.")
-
-    model = YOLO(str(ball_model_path))
-    cap = cv2.VideoCapture(p["video_path"])
-
-    rows = []
-    frame_num = 0
-    n_scanned = 0
-    print(f"[job {job_id}] scanning frames {start_frame}-{end_frame} at conf={low_conf} "
-          f"(sequential read from frame 0, per the project's own per-frame-seek caveat)")
-    while cap.isOpened():
-        ret, frame = cap.read()
-        if not ret or frame_num > end_frame:
-            break
-        if frame_num >= start_frame:
-            n_scanned += 1
-            results = model(frame, conf=low_conf, imgsz=imgsz)[0]
-            for box in results.boxes:
-                x1, y1, x2, y2 = box.xyxy[0].tolist()
-                rows.append({
-                    "frame": frame_num,
-                    "pixel_x": (x1 + x2) / 2, "pixel_y": (y1 + y2) / 2,
-                    "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                    "confidence": float(box.conf[0]),
-                })
-        frame_num += 1
-    cap.release()
-
-    out_path = f"{p['job_dir']}/diagnose_{start_frame}_{end_frame}.csv"
-    df = pd.DataFrame(rows)
-    df.to_csv(out_path, index=False)
-    volume.commit()
-
-    n_frames_with_any_candidate = df["frame"].nunique() if len(df) else 0
-    print(f"[job {job_id}] {len(rows)} raw box(es) across {n_frames_with_any_candidate}/"
-          f"{n_scanned} scanned frames -- saved to {out_path}")
-    return {
-        "output_path": out_path,
-        "n_candidates": len(rows),
-        "n_frames_scanned": n_scanned,
-        "n_frames_with_any_candidate": n_frames_with_any_candidate,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Stage 2: everything else (CPU). transform -> analysis -> shot_type ->
-# player_identity (pass 1) -> rally_outcomes -> scoring (pass 2) -> report.
-# Mirrors run_real_report.py's two-pass identity resolution, with the
-# per-job FRAME_HEIGHT fix and shot_type merged in.
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # Chunked, parallel detection (added 2026-09-27). Wall-clock time for the
 # demo: 4K at imgsz 2560 runs ~13 fps on an RTX 4070 laptop (slower on a
 # T4), i.e. ~30-60+ min for a 12-min video in one container. Splitting the
@@ -598,7 +222,8 @@ PLAYER_ID_OFFSET_PER_CHUNK = 100_000  # keeps ByteTrack ids unique across chunks
 
 # cpu=4: 4K decode + resize is the local bottleneck (GPU ~30% busy on an RTX 4070),
 # and GPU containers otherwise get a small CPU share. ~$0.19/hr extra per container.
-@app.function(image=gpu_image, gpu=DETECTION_GPU, cpu=4.0, volumes={VOLUME_PATH: volume}, timeout=3600)
+# retries: one bad moment on one machine must not cost the whole match (each step just writes its files again).
+@app.function(image=gpu_image, gpu=DETECTION_GPU, cpu=4.0, volumes={VOLUME_PATH: volume}, timeout=3600, retries=2)
 def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: str,
                         start_frame: int, end_frame: int, chunk_idx: int,
                         write_output: bool = True) -> dict:
@@ -647,7 +272,7 @@ def camera_path_remote(job_id: str) -> int:
     return sum(pose is None for pose in poses)
 
 
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=3600)  # 50-60 min videos: linker over the whole video
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=3600, retries=1)  # 50-60 min videos: linker over the whole video
 def merge_detection_remote(job_id: str, n_chunks: int, total_frames: int) -> dict:
     import sys
     import pandas as pd
@@ -708,7 +333,6 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
     chunk_frames = max(DETECTION_CHUNK_FRAMES, -(-total // DETECTION_MAX_PARALLEL))
     chunks = detection_merge.plan_chunks(total, chunk_frames)
     print(f"[job {job_id}] {total} frames -> {len(chunks)} chunks of {chunk_frames} on {DETECTION_GPU}")
-    _write_status(job_id, message=f"Detecting ball/players: {len(chunks)} parallel chunks on {DETECTION_GPU}...")
 
     t0 = time.time()
     # a rerun must not pick up an old camera path or boxes from an old, different split into chunks
@@ -808,7 +432,7 @@ def _raw_boxes(p: dict):
 
 
 # cpu=16: the 3D ball flights are fitted in small batches on every core
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600,  # 50-60 min videos need more than 30 min headroom
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600, retries=1,  # 50-60 min videos need more than 30 min headroom
               # ANTHROPIC_API_KEY for insights.py; created with
               # `modal secret create anthropic ANTHROPIC_API_KEY=...`
               secrets=[modal.Secret.from_name("anthropic")])
@@ -830,8 +454,9 @@ def run_cpu_pipeline_remote(job_id: str):
     p = _job_paths(job_id)
 
     # -- FRAME_HEIGHT: detect THIS job's real resolution, don't trust
-    # whatever config.py happened to be set to for a previous video (see
-    # module docstring -- this is the exact bug class from 2026-09-19). --
+    # whatever config.py happened to be set to for a previous video: thresholds
+    # for 4K once ran on 1080p footage and lost almost everything. analysis.py
+    # binds them when it loads, so it is loaded again below. --
     cap = cv2.VideoCapture(p["video_path"])
     real_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     video_fps = cap.get(cv2.CAP_PROP_FPS) or None
@@ -876,8 +501,8 @@ def run_cpu_pipeline_remote(job_id: str):
         analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], frame_height=real_height)
 
     # -- shot_type: serve/volley/groundstroke classification ----------------
-    # Bounce-primary as of the 2026-09-23 fix -- see module docstring for
-    # why. Still no ground-truth validation. Computed on the raw events
+    # A volley is a hit with no bounce since the last hit. Never checked
+    # against hand-labeled shots. Computed on the raw events
     # (rally_id/event_type/frame/table_x, none of which change under the
     # relabel passes below) and merged into the final stable-events CSV.
     events_df = pd.read_csv(p["events_csv_path"])
@@ -921,8 +546,8 @@ def run_cpu_pipeline_remote(job_id: str):
     stable_events_df.to_csv(p["stable_events_csv_path"], index=False)
 
     # -- report: match_stats -> prioritization -> report on STABLE data ----
-    # court_coverage still explicitly skipped (player_csv=None) -- see
-    # module docstring's "NOT included in this pass" note.
+    # court_coverage is skipped (player_csv=None): it follows raw track ids,
+    # which don't last a rally.
     full_report = report.generate_report(
         p["stable_events_csv_path"],
         player_csv=None,
@@ -936,8 +561,7 @@ def run_cpu_pipeline_remote(job_id: str):
     # rally_outcomes.py reference shot_type (confirmed by grep).
     full_report["shot_type_summary"] = shot_type_summary
     full_report["shot_type_status"] = (
-        "NOT GROUND-TRUTH VALIDATED - bounce-primary label as of the "
-        "2026-09-23 fix (see modal_app.py/shot_type.py docstrings); no "
+        "NOT GROUND-TRUTH VALIDATED - bounce-primary label (see shot_type.py); no "
         "manually-verified shot-type dataset exists for this project yet. "
         "geometry_bounce_disagreement flags where the secondary geometry "
         "check disagrees - a high rate here means VOLLEY_ZONE_HALF_WIDTH_CM "
@@ -967,6 +591,10 @@ def run_cpu_pipeline_remote(job_id: str):
         if recording["partial"]:
             profile["coverage"]["notes"].insert(0, "Part of the recording was unreadable. "
                                                 "All counts describe only the remaining footage.")
+    cut = _read_json(f"{p['job_dir']}/{CUT_NAME}")
+    if cut:
+        profile["coverage"]["notes"].insert(0, f"Your video is {cut['minutes']} minutes long. "
+                                            f"The report covers the first {MAX_VIDEO_MINUTES}.")
     if video_fps and video_frames:
         profile["match"]["length_s"] = int(video_frames / video_fps)
     with open(p["profile_json_path"], "w", encoding="utf-8") as f:
@@ -1030,11 +658,15 @@ def make_watch_copy_remote(job_id: str):
     print(f"[job {job_id}] watch copy: {os.path.getsize(p['watch_path']) / 1e6:.0f} MB in {time.time() - started:.0f} s")
 
 
-def _write_status(job_id: str, **fields):
+STAGE_ORDER = ("recording", "preparing", "uploaded", "calibrating", "queued", "detecting", "analyzing", "error", "done")
+
+
+def _write_status(job_id: str, restart=False, **fields):
     """Writes /data/jobs/<job_id>/status.json and commits, so the web
     endpoint (a different container) sees it on its next reload/read.
     Merges with whatever's already there rather than overwriting stage
-    history."""
+    history. restart: this step begins (again), so the times of an earlier
+    try at it and at what follows are dropped."""
     p = _job_paths(job_id)
     status_path = f"{p['job_dir']}/status.json"
     os.makedirs(p["job_dir"], exist_ok=True)
@@ -1045,12 +677,19 @@ def _write_status(job_id: str, **fields):
                 current = json.load(f)
         except Exception:
             pass
+    before = current.get("stage")
     current.update(fields)
     # When each stage started (server clock, seconds): the analysing screen shows a timer and the
-    # report a "how long it took" breakdown from these. The first entry of a stage is kept.
-    if fields.get("stage"):
+    # report a "how long it took" breakdown from these. A new message in the same stage keeps its time.
+    stage = fields.get("stage")
+    if stage:
         import time
-        current.setdefault("stage_times", {}).setdefault(fields["stage"], round(time.time(), 1))
+        times = current.setdefault("stage_times", {})
+        if restart:
+            for later in STAGE_ORDER[STAGE_ORDER.index(stage):]:
+                times.pop(later, None)
+        if stage != before or stage not in times:
+            times[stage] = round(time.time(), 1)
     import uuid
     tmp = f"{status_path}.{uuid.uuid4().hex}.tmp"
     try:
@@ -1114,7 +753,7 @@ def to_pipeline_fps_args(src: str, dst: str, video_filter: str) -> list:
             "-c:a", "copy", "-movflags", "+faststart", dst]
 
 
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600)
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600, retries=1)
 def to_pipeline_fps_remote(job_id: str):
     import subprocess
     import sys
@@ -1155,34 +794,81 @@ def _submitted(job_id, step):
     return f"{step}:{job_id}" in _dispatches()
 
 
+def _claim(job_id, step):
+    """True for the one caller who gets to do this step (atomic)."""
+    import uuid
+    store, key, value = _dispatches(), f"{step}:{job_id}", uuid.uuid4().hex
+    if isinstance(store, dict):
+        return store.setdefault(key, value) == value
+    return store.put(key, value, skip_if_exists=True)
+
+
 def _submit_once(job_id, step, stage, message, task, *args, **fields):
     """Deduplicate retried Finish requests and calibration/assembly races.
 
     The atomic insert precedes both the status write and the enqueue. A
     rejected enqueue can be retried. Workers release failed operations.
     """
-    import uuid
-    store = _dispatches()
-    key = f"{step}:{job_id}"
-    value = uuid.uuid4().hex
-    if isinstance(store, dict):
-        claimed = store.setdefault(key, value) == value
-    else:
-        claimed = store.put(key, value, skip_if_exists=True)
-    if not claimed:
+    if not _claim(job_id, step):
         return False
     try:
-        _write_status(job_id, stage=stage, message=message, **fields)
+        _write_status(job_id, restart=True, stage=stage, message=message, **fields)
         task.spawn(job_id, *args)
     except Exception:
-        store.pop(key, None)
+        _dispatches().pop(f"{step}:{job_id}", None)
         raise
     return True
 
 
-def _queue_analysis(job_id):
-    return _submit_once(job_id, "analysis", "queued", "Processing queued...",
-                        run_full_job_remote, BALL_MODEL_NAME, PLAYER_MODEL_NAME)
+def _queue_analysis(job_id, tries=1):
+    return _submit_once(job_id, "analysis", "queued", "Waiting to start...",
+                        run_full_job_remote, BALL_MODEL_NAME, PLAYER_MODEL_NAME, tries=tries, analysis_failed=False)
+
+
+ANALYSIS_FAILED = "Something went wrong while analyzing this match. Your video is still saved."
+OUT_OF_TRIES = "We couldn't finish this match. Please upload the video again."
+JOIN_FAILED = "The video didn't come through in one piece. Please send it again."
+MAX_ANALYSIS_TRIES = 3
+ANALYSIS_STAGES = ("queued", "detecting", "analyzing")
+# Longer than each step can run: past this it was cut off before it could say so.
+STUCK_S = {**dict.fromkeys(ANALYSIS_STAGES, 4.5 * 3600), "preparing": 1.5 * 3600, "calibrating": 900}
+
+
+def _cut_off(status, now):
+    stage = status.get("stage")
+    return stage in STUCK_S and now - (status.get("stage_times") or {}).get(stage, now) > STUCK_S[stage]
+
+
+def _checked_status(job_id, status, now):
+    """The status as a player should see it: a cut-off step counts as failed, and whether "Try again" can work."""
+    p = _job_paths(job_id)
+    status = {k: v for k, v in status.items() if k != "detail"}      # the technical reason is for us, in status.json
+    status["can_retry"] = False
+    if _cut_off(status, now):
+        if status["stage"] == "calibrating":
+            status.update(stage="uploaded", message="Mark the court again to start.")
+        else:
+            status.update(stage="error", analysis_failed=status["stage"] in ANALYSIS_STAGES)
+    if status.get("stage") == "error":
+        saved = os.path.exists(p["video_path"]) and os.path.exists(p["matrix_path"])
+        analysis = status.get("analysis_failed", saved)              # matches from before this was noted down
+        status["can_retry"] = bool(analysis and saved and status.get("tries", 1) < MAX_ANALYSIS_TRIES)
+        status["message"] = JOIN_FAILED if not analysis else ANALYSIS_FAILED if status["can_retry"] else OUT_OF_TRIES
+    return status
+
+
+def _retry_analysis(job_id, status):
+    """Analyze a failed match again from the saved video and court marking. False when a second tap got here late."""
+    store = _dispatches()
+    failed_run = f"retry-{(status.get('stage_times') or {}).get('queued', 0)}"      # each run is tried again once
+    if not _claim(job_id, failed_run):
+        return False
+    try:
+        store.pop(f"analysis:{job_id}", None)      # a cut-off run never let go of it
+        return _queue_analysis(job_id, status.get("tries", 1) + 1)
+    except Exception:
+        store.pop(f"{failed_run}:{job_id}", None)
+        raise
 
 
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=14400)  # must outlast run_detection_remote + the CPU chain
@@ -1190,7 +876,7 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
     try:
         to_pipeline_fps_remote.remote(job_id)
         volume.reload()
-        _write_status(job_id, stage="detecting", message="Running ball/player detection (GPU)...")
+        _write_status(job_id, stage="detecting", message="Finding the ball and the players...")
         try:
             import time
             with open(f"{_job_paths(job_id)['job_dir']}/{WATCH_STARTED_NAME}", "w") as f:
@@ -1201,7 +887,7 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
         _run_detection_chunked(job_id, ball_model_name, player_model_name)
 
         _write_status(job_id, stage="analyzing",
-                       message="Running transform/analysis/identity/scoring/report...")
+                       message="Working out the points...")
         result = run_cpu_pipeline_remote.remote(job_id)
 
         volume.reload()
@@ -1222,7 +908,8 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
         else:
             _alert_players(job_id, "Your report is ready", "Tap to review your match.")
     except Exception as e:
-        _write_status(job_id, stage="error", message=str(e))
+        print(f"[job {job_id}] analysis failed: {e!r}")
+        _write_status(job_id, stage="error", message=ANALYSIS_FAILED, detail=str(e)[-500:], analysis_failed=True)
         _dispatches().pop(f"analysis:{job_id}", None)
         _alert_players(job_id, "Your report didn't finish", "Open the app to see what happened.")
         raise
@@ -1513,15 +1200,16 @@ def _remove_parts(parts_dir: str):
     os.rmdir(parts_dir)
 
 
-def _to_video(src: str, dst: str):
-    """Rewrites a browser recording into a normal video file without re-encoding (quick):
+def _to_video(src: str, dst: str, seconds=None):
+    """Rewrites a video (or its first `seconds`) into a normal file without re-encoding (quick):
     MP4 first, Matroska if the codec doesn't fit in MP4 (OpenCV reads either, whatever
     the name). Returns (frames, fps); (0, 0) if it can't be read."""
     import subprocess
     import cv2
     for fmt in (["-movflags", "+faststart", "-f", "mp4"], ["-f", "matroska"]):
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
-                            *_src_args(src), "-map", "0:v:0", "-c", "copy", *fmt, dst],
+                            *_src_args(src), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                            *(["-t", str(seconds)] if seconds else []), *fmt, dst],
                            capture_output=True, text=True)
         if r.returncode == 0:
             cap = cv2.VideoCapture(dst)
@@ -1590,13 +1278,30 @@ def _prepare_upload(parts_dir, video_path, expected_size):
         size = _join_parts(parts_dir, pending)
         if size != expected_size:
             raise RuntimeError(f"the joined video is {size} bytes, expected {expected_size}")
-        minutes = _video_minutes(pending)
-        if not minutes or minutes <= MAX_VIDEO_MINUTES:
-            os.replace(pending, video_path)
+        minutes = _within_limit(pending, _video_minutes(pending), os.path.dirname(os.path.dirname(video_path)))
+        os.replace(pending, video_path)
         return size, minutes
     finally:
         if os.path.exists(pending):
             os.remove(pending)
+
+
+def _within_limit(path, minutes, job_dir):
+    """A match over the limit isn't refused: the report covers its first MAX_VIDEO_MINUTES. Returns the minutes kept."""
+    if not minutes or minutes <= MAX_VIDEO_MINUTES + 1:
+        return minutes
+    first = f"{path}.first.mp4"
+    try:
+        frames, fps = _to_video(path, first, MAX_VIDEO_MINUTES * 60)
+        if not frames:
+            raise RuntimeError(f"it is {minutes:.0f} minutes long and couldn't be cut to {MAX_VIDEO_MINUTES}")
+        os.replace(first, path)
+    finally:
+        if os.path.exists(first):
+            os.remove(first)
+    with open(f"{job_dir}/{CUT_NAME}", "w", encoding="utf-8") as f:
+        json.dump({"minutes": round(minutes)}, f)
+    return frames / fps / 60
 
 
 def _video_minutes(path: str):
@@ -1632,10 +1337,6 @@ def finish_upload_remote(job_id: str):
         _remove_parts(d)
         print(f"[job {job_id}] upload joined: {size / (1024 * 1024):.0f} MB in {len(parts)} pieces"
               + (f", {minutes:.1f} min" if minutes else ""))
-        if minutes and minutes > MAX_VIDEO_MINUTES:
-            _write_status(job_id, stage="error", message=f"This video is {minutes:.0f} minutes long. "
-                          f"The limit is {MAX_VIDEO_MINUTES} minutes; please trim it and upload again.")
-            return
         volume.commit()
         volume.reload()
         if os.path.exists(p["matrix_path"]):          # court already marked on the early picture: go
@@ -1643,7 +1344,8 @@ def finish_upload_remote(job_id: str):
         else:
             _write_status(job_id, stage="uploaded", message="Video uploaded, ready to calibrate.")
     except Exception as e:
-        _write_status(job_id, stage="error", message=f"Couldn't put the video together: {e}")
+        print(f"[job {job_id}] couldn't put the video together: {e!r}")
+        _write_status(job_id, stage="error", message=JOIN_FAILED, detail=str(e)[-500:], analysis_failed=False)
         _dispatches().pop(f"assembly:{job_id}", None)
         raise
 
@@ -1679,18 +1381,15 @@ def finish_recording_remote(job_id: str, pieces: int, size: int, segments=None):
         minutes = frames / fps / 60
         print(f"[job {job_id}] recording ready: {got / (1024 * 1024):.0f} MB, {pieces} pieces, {used} part(s), "
               f"{frames:.0f} frames at {fps:.1f} fps ({minutes:.1f} min)")
-        if minutes > MAX_VIDEO_MINUTES + 1:
-            os.remove(p["video_path"])
-            _write_status(job_id, stage="error", message=f"This recording is {minutes:.0f} minutes long. "
-                          f"The limit is {MAX_VIDEO_MINUTES} minutes.")
-            return
+        _within_limit(p["video_path"], minutes, p["job_dir"])
         volume.commit()
         if os.path.exists(p["matrix_path"]):          # court marked at the start: go
             _queue_analysis(job_id)
         else:
             _write_status(job_id, stage="uploaded", message="Video uploaded, ready to calibrate.")
     except Exception as e:
-        _write_status(job_id, stage="error", message=f"Couldn't prepare the recording: {e}")
+        print(f"[job {job_id}] couldn't prepare the recording: {e!r}")
+        _write_status(job_id, stage="error", message=JOIN_FAILED, detail=str(e)[-500:], analysis_failed=False)
         _dispatches().pop(f"assembly:{job_id}", None)
         raise
 
@@ -1769,10 +1468,7 @@ def people_remote(jpeg: bytes) -> list:
 
 
 # ---------------------------------------------------------------------------
-# Demo web UI backend -- FastAPI app served as a Modal web endpoint.
-# See the module docstring's "DEMO WEB UI" section for the full flow.
-# Deploy with `modal deploy modal_app.py`; the printed URL is BACKEND_URL
-# for calibration_demo.html.
+# The website and its API: one FastAPI app served as a Modal web endpoint.
 # ---------------------------------------------------------------------------
 # A Dict read followed by a write can lose another worker's update. This
 # function has one container and one input at a time per deployment. Keep
@@ -1810,7 +1506,7 @@ def web_app():
     import uuid
 
     import cv2
-    from fastapi import BackgroundTasks, FastAPI, File, Form, Request, UploadFile
+    from fastapi import FastAPI, File, Form, Request, UploadFile
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import FileResponse, JSONResponse, Response
 
@@ -1853,7 +1549,7 @@ def web_app():
     job_in_path = _re.compile(r"^/api/(?:(?:upload|record)/([0-9a-f]{12})|(?:profile|status|names|job|frame|court-guess|debug|watch|ball)/([^/]+))(?:/|$)")
     examples = (EXAMPLE_JOB_ID, TEST_EXAMPLE_JOB_ID)
     # A match has to start signed in: with no owner, nobody could ever open its report.
-    match_starts = {"/api/upload", "/api/upload/init", "/api/record/init", "/api/calibrate"}
+    match_starts = {"/api/upload/init", "/api/record/init", "/api/calibrate"}
     job_writes = ("/api/names/", "/api/job/")
     video_in_path = _re.compile(r"^/api/(?:watch|ball)/([^/]+)$")   # any code: fail closed
 
@@ -1933,70 +1629,10 @@ def web_app():
     # CORS headers and reaches the page as a 401, not a network error).
     fastapi_app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],  # demo only -- see module docstring's known limitations
+        allow_origins=["*"],  # no cookies here: every request carries its own passcode or session
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    def _commit_volume_background(job_id: str):
-        """Runs after the response is already sent (see BackgroundTasks
-        below). Not on the request's critical path -- the file is already
-        on this container's local disk by the time upload_video returns,
-        and with web_app's min_containers=1 the next request (frame fetch,
-        calibrate) almost certainly lands on this same warm container and
-        can read it straight off disk. commit() just makes the write
-        visible to OTHER containers (detection's GPU container, mainly),
-        which has minutes to finish while the user clicks through
-        calibration -- no reason to make the upload response wait on it."""
-        try:
-            volume.commit()
-            print(f"[job {job_id}] volume commit complete")
-        except Exception as e:
-            print(f"[job {job_id}] volume commit FAILED: {e}")
-
-    @fastapi_app.post("/api/upload")
-    async def upload_video(request: Request, file: UploadFile = File(...), background_tasks: BackgroundTasks = None):
-        job_id = uuid.uuid4().hex[:12]
-        accts.set_owner(job_id, request.state.user["username"])
-        p = _job_paths(job_id)
-        os.makedirs(os.path.dirname(p["video_path"]), exist_ok=True)
-
-        # Stream to disk in chunks instead of `f.write(await file.read())`
-        # (read the WHOLE body into memory, then write) -- avoids an extra,
-        # slow, memory-heavy pass after all bytes have already arrived. See
-        # the "UPLOAD FIX, 2026-09-24" note in this file's module docstring.
-        chunk_size = 8 * 1024 * 1024  # 8 MB
-        bytes_written = 0
-        log_every = 100 * 1024 * 1024  # log roughly every 100 MB
-        with open(p["video_path"], "wb") as f:
-            while True:
-                chunk = await file.read(chunk_size)
-                if not chunk:
-                    break
-                f.write(chunk)
-                bytes_written += len(chunk)
-                if bytes_written % log_every < chunk_size:
-                    print(f"[job {job_id}] upload progress: "
-                          f"{bytes_written / (1024 * 1024):.0f} MB written")
-        print(f"[job {job_id}] upload complete: {bytes_written / (1024 * 1024):.0f} MB total")
-        too_long = _reject_if_too_long(job_id, p["video_path"])
-        if too_long:
-            return too_long
-
-        _write_status(job_id, stage="uploaded", message="Video uploaded, ready to calibrate.")
-
-        # commit() runs AFTER this response is sent -- see
-        # _commit_volume_background's docstring for why this is safe.
-        background_tasks.add_task(_commit_volume_background, job_id)
-
-        # Point labels + human instructions, sourced from calibration.py
-        # directly so the UI can never drift out of sync with what
-        # build_perspective_transform() actually expects.
-        return JSONResponse({
-            "job_id": job_id,
-            "point_labels": calibration.EXTENDED_POINT_LABELS,
-            "instructions": calibration.CLICK_INSTRUCTIONS,
-        })
 
     # ── Chunked upload (Week 2 #10, 2026-09-30) ──────────────────────────
     # One long POST of a 1+ GB video fails on some network paths (VPN /
@@ -2004,24 +1640,6 @@ def web_app():
     # pieces, retrying each; every piece is its own file on the volume (no
     # cross-container write conflicts), so a dropped connection resumes from
     # the pieces already stored. /complete joins them into input/video.mp4.
-    def _reject_if_too_long(job_id: str, video_path: str):
-        """Videos over MAX_VIDEO_MINUTES are deleted and refused (GPU spend
-        cap). Returns the error response, or None if the video is fine."""
-        cap = cv2.VideoCapture(video_path)
-        frames, fps = cap.get(cv2.CAP_PROP_FRAME_COUNT), cap.get(cv2.CAP_PROP_FPS)
-        cap.release()
-        if not fps or frames <= 0:
-            return None                        # unreadable length: later stages report problems
-        minutes = frames / fps / 60
-        if minutes <= MAX_VIDEO_MINUTES:
-            return None
-        os.remove(video_path)
-        msg = (f"This video is {minutes:.0f} minutes long. The limit is {MAX_VIDEO_MINUTES} minutes; "
-               f"please trim it and upload again.")
-        _write_status(job_id, stage="error", message=msg)
-        print(f"[job {job_id}] rejected: {minutes:.1f} min > {MAX_VIDEO_MINUTES}")
-        return JSONResponse({"error": msg}, status_code=413)
-
     def _parts_dir(job_id: str) -> str:
         return f"{_job_paths(job_id)['job_dir']}/input/parts"
 
@@ -2147,9 +1765,18 @@ def web_app():
         await _wait_for_commits()
         return await asyncio.to_thread(_check_and_finish_upload, job_id, upload_seconds)
 
+    def _joining(job_id):
+        """Is the video being put together already? A join the cloud cut off lets go, so the video can be sent again."""
+        if not _submitted(job_id, "assembly"):
+            return False
+        if not _cut_off(_read_status(job_id), time.time()):
+            return True
+        _dispatches().pop(f"assembly:{job_id}", None)
+        return False
+
     def _check_and_finish_upload(job_id: str, upload_seconds: float = 0):
         """Every piece is on our side or in R2? Then join in the background (finish_upload_remote)."""
-        if _submitted(job_id, "assembly"):
+        if _joining(job_id):
             return JSONResponse({"job_id": job_id, "preparing": True,
                                  "point_labels": calibration.EXTENDED_POINT_LABELS,
                                  "instructions": calibration.CLICK_INSTRUCTIONS})
@@ -2211,7 +1838,7 @@ def web_app():
     async def record_finish(job_id: str, pieces: int = Form(...), size: int = Form(...), segments: str = Form("[0]")):
         """Stop pressed and every piece sent: join, convert and (if the court is marked) start."""
         await _wait_for_commits()
-        if await asyncio.to_thread(_submitted, job_id, "assembly"):
+        if await asyncio.to_thread(_joining, job_id):
             return JSONResponse({"job_id": job_id, "status": "preparing"})
         if not os.path.isdir(_parts_dir(job_id)):
             volume.reload()
@@ -2274,9 +1901,9 @@ def web_app():
         d = _job_paths(job_id)["job_dir"]
         if not os.path.isdir(d):
             return JSONResponse({"deleted": False, "error": "Not found"}, status_code=404)
-        stage = (_read_json(f"{d}/status.json", {}) or {}).get("stage")
+        stage = _checked_status(job_id, _read_status(job_id), time.time()).get("stage")
         if stage in BUSY_STAGES:
-            return JSONResponse({"error": "This match is still being analysed. You can delete it once its report is ready."},
+            return JSONResponse({"error": "This match is still being analyzed. You can delete it once its report is ready."},
                                 status_code=409)
         _remove_job(job_id)
         print(f"[job {job_id}] deleted by the player (stage was {stage})")
@@ -2349,9 +1976,11 @@ def web_app():
                 with calibrate_lock:
                     return calibrate(job_id, points_json, player1_name, player2_name)
             return await asyncio.to_thread(_locked)
-        except Exception as e:
+        except Exception:
             print(f"[job {job_id}] calibrate failed:\n{traceback.format_exc()}")
-            return JSONResponse({"error": f"The server couldn't save the court marking ({type(e).__name__}: {e}). "
+            if await asyncio.to_thread(lambda: _read_status(job_id).get("stage")) == "calibrating":
+                await asyncio.to_thread(_write_status, job_id, stage="uploaded", message="Mark the court again to start.")
+            return JSONResponse({"error": "The server couldn't save the court marking. "
                                           "Please press Start analysis again in a moment."}, status_code=500)
 
     def calibrate(
@@ -2385,9 +2014,7 @@ def web_app():
         ):
             if not os.path.exists(path):
                 return JSONResponse(
-                    {"error": f"{path} not found on the volume -- upload your "
-                               f"model first (see module docstring for the CLI "
-                               f"command)."},
+                    {"error": f"{path} not found on the volume -- upload the model first (see the top of modal_app.py)."},
                     status_code=400,
                 )
 
@@ -2423,7 +2050,7 @@ def web_app():
 
     @fastapi_app.get("/api/status/{job_id}")
     def status(job_id: str):
-        st = _read_status(job_id)
+        st = _checked_status(job_id, _read_status(job_id), time.time())
         # Re-run jobs keep their first run's status note; the report file is
         # the truth for "is there a report to open".
         st["report_ready"] = os.path.exists(_job_paths(job_id)["profile_json_path"])
@@ -2547,6 +2174,23 @@ def web_app():
         if profile is None:
             return JSONResponse({"error": f"No profile for job {job_id} yet"}, status_code=404)
         return JSONResponse(profile)
+
+    @fastapi_app.post("/api/job/{job_id}/retry")
+    def retry_job(job_id: str, request: Request):
+        """"Try again" on a match whose analysis failed: no new upload, no new court marking."""
+        user = request.state.user
+        if not accts.can_change(user, job_id):
+            return JSONResponse({"error": "This match belongs to someone else."}, status_code=403)
+        st = _checked_status(job_id, _read_status(job_id), time.time())
+        if st["stage"] in ANALYSIS_STAGES:
+            return JSONResponse({"status": "processing_started"})
+        if not st.get("can_retry"):
+            return JSONResponse({"error": "This match can't be tried again. Please upload the video once more."}, status_code=409)
+        allowed, why = limits.try_start(job_id, user["username"])
+        if not allowed:
+            return JSONResponse({"error": why}, status_code=429)
+        _retry_analysis(job_id, st)
+        return JSONResponse({"status": "processing_started"})
 
     @fastapi_app.post("/api/job/{job_id}/review")
     def review_call(job_id: str, payload: dict, request: Request):
@@ -2765,7 +2409,8 @@ def web_app():
             return JSONResponse({"error": "Sign in first."}, status_code=401)
         volume.reload()
         lost = accts.jobs_lost_with(u["username"])
-        stages = [(_read_json(f"{_job_paths(j)['job_dir']}/status.json", {}) or {}).get("stage") for j in lost]
+        now = time.time()
+        stages = [_checked_status(j, _read_json(f"{_job_paths(j)['job_dir']}/status.json", {}) or {}, now).get("stage") for j in lost]
         if any(s in BUSY_STAGES for s in stages):
             return JSONResponse({"error": "A match is still being analysed. You can delete your account once it's finished."},
                                 status_code=409)
@@ -2795,6 +2440,30 @@ def web_app():
     def _progress_for(username):
         volume.reload()
         return progress_mod.build([_match_row(c) for c in accts.claims(username)])
+
+    WAITING_DAYS = 14
+    NOT_SENT_S = 4 * 3600         # a recording still "recording" after this never finished sending
+
+    def _waiting_for(username):
+        """This player's uploads that aren't among their matches: still being worked on, stuck, or not under their name."""
+        mine, now, out = {c["job_id"] for c in accts.claims(username)}, time.time(), []
+        volume.reload()
+        for job_id in accts.recent_uploads(username):
+            p = _job_paths(job_id)
+            st = _checked_status(job_id, _read_json(f"{p['job_dir']}/status.json", {}) or {}, now)
+            seen = max((st.get("stage_times") or {}).values(), default=0)
+            ready = os.path.exists(p["profile_json_path"])
+            if now - seen > WAITING_DAYS * 86400 or (ready and job_id in mine):
+                continue
+            stage = st.get("stage")
+            state = ("not_yours" if ready else ("failed" if st["can_retry"] else "lost") if stage == "error"
+                     else "unmarked" if stage == "uploaded"
+                     else "working" if stage != "recording" else "not_sent" if now - seen > NOT_SENT_S else None)
+            if state:
+                names = _read_json(p["names_json_path"], {}) or {}
+                out.append({"job_id": job_id, "state": state, "at": seen,
+                            "names": [names[k] for k in ("player_1", "player_2") if names.get(k)]})
+        return out
 
     @fastapi_app.get("/api/me")
     def me(request: Request):
@@ -2843,7 +2512,8 @@ def web_app():
             if u["role"] != "coach" or not p or p["team_id"] != u["team_id"]:
                 return JSONResponse({"error": "That player isn't on your team."}, status_code=403)
             who = p["username"]
-        return JSONResponse(_progress_for(who) | {"player": who})
+        waiting = _waiting_for(who) if who == u["username"] else []
+        return JSONResponse(_progress_for(who) | {"player": who, "waiting": waiting})
 
     @fastapi_app.get("/api/team")
     def team_view(request: Request):
@@ -2885,48 +2555,6 @@ def web_app():
 
 
 # ---------------------------------------------------------------------------
-# Local entrypoint: alternative to the web UI -- uploads a video +
-# (optionally) a matrix from the CLI, then runs the full job directly.
-# Useful for testing the pipeline without the browser flow. If matrix_path
-# is omitted, call run_calibration_remote separately first (or reuse a
-# prior job's matrix by passing it here).
-# ---------------------------------------------------------------------------
-@app.local_entrypoint()
-def run_job(
-    job_id: str,
-    video_path: str,
-    ball_model_name: str = "tennis_ball_best.pt",
-    player_model_name: str = "yolo26s.pt",
-    matrix_path: str = None,
-):
-    p = _job_paths(job_id)
-
-    print(f"Uploading video to jobs/{job_id}/input/video.mp4 ...")
-    with volume.batch_upload() as batch:
-        batch.put_file(video_path, p["video_path"])
-        if matrix_path:
-            batch.put_file(matrix_path, p["matrix_path"])
-
-    if not matrix_path:
-        print(
-            "No matrix_path given -- assuming perspective_matrix.npy already "
-            f"exists at jobs/{job_id}/perspective_matrix.npy from a prior "
-            "run_calibration_remote() call. If not, this job will fail at "
-            "the transform stage."
-        )
-
-    print("Running detection (GPU, chunked in parallel)...")
-    det_result = run_detection_chunked_remote.remote(job_id, ball_model_name, player_model_name)
-    print("Detection done:", det_result)
-
-    print("Running CPU stages (transform -> analysis -> shot_type -> "
-          "identity -> scoring -> report)...")
-    result = run_cpu_pipeline_remote.remote(job_id)
-    print("\n=== Job complete ===")
-    print(json.dumps(result, indent=2, default=str))
-
-
-# ---------------------------------------------------------------------------
 # Re-run just the CPU stages for a job whose raw_detection.csv is already on
 # the volume (detection already succeeded) -- skips the ~15-min GPU
 # detection pass entirely. Useful after fixing a bug in transform.py/
@@ -2934,8 +2562,7 @@ def run_job(
 #   modal run modal_app.py::rerun_cpu_stages --job-id <id>
 # ---------------------------------------------------------------------------
 @app.local_entrypoint()
-def rerun_job(job_id: str, ball_model_name: str = "tennis_ball_best.pt",
-              player_model_name: str = "yolo26s.pt"):
+def rerun_job(job_id: str, ball_model_name: str = BALL_MODEL_NAME, player_model_name: str = PLAYER_MODEL_NAME):
     """Full rerun (chunked GPU detection + CPU chain) of a job whose video and
     perspective_matrix.npy are already on the volume -- no re-upload.
       modal run modal_app.py::rerun_job --job-id 76a383379d90"""
