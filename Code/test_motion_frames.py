@@ -48,6 +48,9 @@ class MotionFrames(unittest.TestCase):
         with self.assertRaises(OSError):
             list(motion_frames.read_ahead(broken()))
 
+    def test_groups_keep_every_picture_in_order(self):
+        self.assertEqual(list(motion_frames.in_groups(range(7), 3)), [[0, 1, 2], [3, 4, 5], [6]])
+
     def test_only_motion_weights_read_motion(self):
         self.assertTrue(motion_frames.reads_motion("/data/models/tennis_ball_motion.pt"))
         self.assertFalse(motion_frames.reads_motion("/data/models/tennis_ball_best.pt"))

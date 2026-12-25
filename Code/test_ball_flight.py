@@ -181,21 +181,44 @@ class BallFlight(unittest.TestCase):
         fl_times = np.array([times[-1], times[-1] + 27])
         self.assertEqual(self._over_tape(balls, cam, fl_times), [True, False])
 
+    @staticmethod
+    def _seen(path, cam, hide=lambda frame: False, extra=None):
+        """Flights of one path that starts at frame 100, without the frames that hide() names."""
+        def rows(path, start):
+            px, size = cam.project(path)[0], 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
+            return pd.DataFrame(dict(frame=start + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
+                                     y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
+        balls = rows(path, 100)
+        balls = balls[~balls.frame.map(hide)]
+        if extra is not None:
+            balls = pd.concat([balls, rows(*extra)], ignore_index=True).sort_values("frame", ignore_index=True)
+        f, p = ball_flight.ball_arrays(balls)
+        return ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan))
+
     def test_a_lob_that_leaves_the_picture_is_read_where_it_lands(self):
         """A far player's lob is out of sight for most of its flight; only its landing is seen."""
         cam = phone()
         path = np.concatenate([flight((2450, 400, 100), (60, 380, 3.3), 60), flight((60, 380, 3.3), (-330, 380, 150), 16)])
-        px, size = cam.project(path)[0], 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
-        balls = pd.DataFrame(dict(frame=100 + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
-                                  y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
-        balls = balls[(balls.frame < 104) | (balls.frame > 150)]
-        f, p = ball_flight.ball_arrays(balls)
-        fl = ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan))
-        frame, after = ball_flight.seen_landing(fl, 100, 300)
+        fl = self._seen(path, cam, lambda frame: 104 <= frame <= 150)
+        frame, x, y, _ = ball_flight.seen_landing(fl, 100, "far", 300)
         self.assertLessEqual(abs(frame - 160), 1)
-        spot, sigma = ball_flight._bounce_spot(None, after, fl, frame)
-        self.assertLess(np.hypot(spot[0] - 60, spot[1] - 380), 25)
-        self.assertIsNone(ball_flight.seen_landing(fl, 100, 300, expected=130))      # far too late: a second bounce
+        self.assertLess(np.hypot(x - 60, y - 380), 25)
+        self.assertIsNone(ball_flight.seen_landing(fl, 100, "far", 300, expected=130))     # far too late: a second bounce
+
+    def test_a_landing_is_read_although_its_lowest_frames_are_missing(self):
+        cam = phone()
+        path = np.concatenate([flight((30, 560, 90), (2600, 300, 3.3), 45), flight((2600, 300, 3.3), (2950, 270, 60), 14)])
+        fl = self._seen(path, cam, lambda frame: 144 <= frame <= 146)
+        frame, x, y, _ = ball_flight.seen_landing(fl, 100, "near", 300)
+        self.assertLessEqual(abs(frame - 145), 1)
+        self.assertGreater(x, 2377 + 60)                                  # long, and the picture shows it
+
+    def test_another_ball_that_bounces_is_not_the_landing(self):
+        """The shot is lost at once; a ball from the next court bounces in the picture."""
+        cam = phone()
+        other = np.concatenate([flight((2400, 1500, 150), (1900, 1450, 3.3), 20), flight((1900, 1450, 3.3), (1500, 1400, 60), 16)])
+        fl = self._seen(flight((30, 560, 90), (2300, 400, 3.3), 45), cam, lambda frame: frame > 104, (other, 125))
+        self.assertIsNone(ball_flight.seen_landing(fl, 100, "near", 300))
 
     def test_a_shot_ends_in_the_net_only_if_the_ball_is_seen_there(self):
         """The near player's low last shot is lost on its way to the net."""

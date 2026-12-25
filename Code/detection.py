@@ -1,6 +1,6 @@
 """
 Runs ball detection (custom YOLOv8 model) and player detection + tracking
-(pretrained YOLOv8n + ByteTrack) over a full video, writing raw per-frame
+(pretrained YOLO26s + ByteTrack) over a full video, writing raw per-frame
 detections to CSV.
 
 DAY 4 UPDATE (no footage yet, interface-only fix): the ball side previously
@@ -138,6 +138,8 @@ imgsz 1280, so 4K footage at 1280 shows it a ball half the size it learned.
 """
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
+import itertools
 
 import cv2
 import numpy as np
@@ -266,6 +268,19 @@ def _open_at_frame(video_path, cap, start_frame):
     return cap
 
 
+def both_models(ball_model, player_model, frames, conf, imgsz, precision):
+    """(frame, ball result, player result) for each (frame, what the ball model sees); player_model may be None.
+    Pictures go in groups and the two models take turns on two threads, which nearly doubles the speed."""
+    with ThreadPoolExecutor(1) as other:
+        for group in motion_frames.in_groups(frames):
+            full, views = zip(*group)
+            people = player_model and other.submit(
+                player_model, list(full), classes=[0], conf=config.PLAYER_CONF_THRESHOLD, imgsz=config.INFERENCE_IMGSZ,
+                verbose=False, **precision)
+            balls = ball_model(list(views), conf=conf, imgsz=imgsz, verbose=False, **precision)
+            yield from zip(full, balls, people.result() if people else [None] * len(full))
+
+
 def detect_chunk(
     video_path,
     ball_model_path,
@@ -328,16 +343,12 @@ def detect_chunk(
     frames = motion_frames.read_ahead(motion_frames.read_frames(cap, width, step))
     for _ in range(start_frame - first):
         next(frames, None)
+    wanted = itertools.islice(frames, max(0, end_frame - start_frame))
 
     ball_candidates, player_rows = [], []
     frame_num = start_frame
     try:
-        while frame_num < end_frame:
-            frame, ball_view = next(frames, (None, None))
-            if frame is None:
-                break
-            r = ball_model(ball_view, conf=config.BALL_LINK_CONF_MIN, imgsz=ball_imgsz,
-                           verbose=False, **precision)[0]
+        for frame, r, pr in both_models(ball_model, player_model, wanted, config.BALL_LINK_CONF_MIN, ball_imgsz, precision):
             found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
             if zoom_box:
                 if far_model is not None:
@@ -352,8 +363,6 @@ def detect_chunk(
                     "x1": x1, "y1": y1, "x2": x2, "y2": y2, "confidence": float(conf),
                 })
 
-            pr = player_model(frame, classes=[0], conf=config.PLAYER_CONF_THRESHOLD,
-                              imgsz=config.INFERENCE_IMGSZ, verbose=False)[0]
             det = player_tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
             for i, (x1, y1, x2, y2) in enumerate((det.xyxy * scale).tolist()):
                 tid = int(det.tracker_id[i]) + player_track_id_offset if det.tracker_id is not None else -1

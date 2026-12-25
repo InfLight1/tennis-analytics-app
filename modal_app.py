@@ -114,7 +114,7 @@ discovering mid-recording:
   - No auth on these endpoints -- fine for a demo on a private URL,
     NOT fine to leave deployed long-term.
   - Ball/player model names are hardcoded defaults
-    (tennis_ball_best.pt / yolov8n.pt) in both the HTML and
+    (tennis_ball_best.pt / yolo26s.pt) in both the HTML and
     run_full_job_remote's signature -- upload your models under those
     exact names (see the CLI commands at the bottom of this docstring),
     or pass different names via the (optional) model-name fields in the
@@ -136,7 +136,7 @@ skipped):
 *** SETUP, before the first demo run ***
 1. Upload your trained models to the volume (one-time, from your machine):
      modal volume put tennis-perf-storage path/to/best.pt models/tennis_ball_best.pt
-     modal volume put tennis-perf-storage Code/yolov8n.pt models/yolov8n.pt
+     modal volume put tennis-perf-storage Code/yolo26s.pt models/yolo26s.pt
    (Match these filenames to the "Ball model filename"/"Player model
    filename" fields in calibration_demo.html, or change either side to
    match.)
@@ -757,7 +757,7 @@ GPU_PRICE_PER_HR = {"T4": 0.59, "L4": 0.80, "A10": 1.10, "L40S": 1.95, "A100-40G
 @app.local_entrypoint()
 def benchmark_gpus(job_id: str, frames: int = 450, start_frame: int = 1200,
                    gpus: str = "T4,L4,A10,L40S",
-                   ball_model_name: str = "tennis_ball_best.pt", player_model_name: str = "yolov8n.pt"):
+                   ball_model_name: str = "tennis_ball_best.pt", player_model_name: str = "yolo26s.pt"):
     import time
     full_video_frames = 21_799   # the 14-min job clip, for the cost estimate
     print(f"Benchmarking frames {start_frame}-{start_frame + frames} of job {job_id}\n")
@@ -1247,7 +1247,7 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
 # chunked detection, and starts processing straight away if the court is
 # already marked. Everything after that is the normal pipeline.
 # ---------------------------------------------------------------------------
-BALL_MODEL_NAME, PLAYER_MODEL_NAME = "tennis_ball_motion.pt", "yolov8n.pt"   # fixed server-side
+BALL_MODEL_NAME, PLAYER_MODEL_NAME = "tennis_ball_motion.pt", "yolo26s.pt"   # fixed server-side
 
 
 def _part_names(parts_dir: str) -> list:
@@ -2905,7 +2905,7 @@ def run_job(
     job_id: str,
     video_path: str,
     ball_model_name: str = "tennis_ball_best.pt",
-    player_model_name: str = "yolov8n.pt",
+    player_model_name: str = "yolo26s.pt",
     matrix_path: str = None,
 ):
     p = _job_paths(job_id)
@@ -2944,7 +2944,7 @@ def run_job(
 # ---------------------------------------------------------------------------
 @app.local_entrypoint()
 def rerun_job(job_id: str, ball_model_name: str = "tennis_ball_best.pt",
-              player_model_name: str = "yolov8n.pt"):
+              player_model_name: str = "yolo26s.pt"):
     """Full rerun (chunked GPU detection + CPU chain) of a job whose video and
     perspective_matrix.npy are already on the volume -- no re-upload.
       modal run modal_app.py::rerun_job --job-id 76a383379d90"""

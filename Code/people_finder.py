@@ -2,13 +2,13 @@
 people_finder.py
 
 Doubles detection for hands-free recording (2026-10-29): finds the people in one
-camera picture with the same person model the analysis uses (yolov8n.pt) and
+camera picture with the same person model the analysis uses (yolo26s.pt) and
 returns where each one stands (bottom middle of the box, picture pixels).
 aim_guide.players_on_court then counts the ones on the court.
 
 Needs ultralytics (the GPU image has it; runs fine on CPU for one picture).
 
-Run directly:  python Code/people_finder.py frame.jpg path/to/yolov8n.pt
+Run directly:  python Code/people_finder.py frame.jpg path/to/yolo26s.pt
 """
 
 import sys

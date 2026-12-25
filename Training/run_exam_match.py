@@ -23,13 +23,13 @@ import config  # noqa: E402
 from video_splits import POINT_EXAM, SCOREBOARD  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
-           "Nt-0qipdSfk", "7xlUkHCd-gU"}
+           "Nt-0qipdSfk", "7xlUkHCd-gU", "XD7pOGqj5AI"}
 # Graphics an uploader added, which no phone recording has: black borders to crop (w:h:x:y in the file's own pixels)
 # and panels to gray out (x, y, w, h at 1920x1080), such as a small court map whose moving dots look like balls.
 MAP_AND_SCORE = [(0, 0, 600, 190), (1625, 0, 295, 475)]
 EDITED = {"lTyVR5LnRr8": (None, MAP_AND_SCORE), "JjTnY3O61Jw": (None, MAP_AND_SCORE), "5fTw6ytQS60": (None, MAP_AND_SCORE),
           "7xlUkHCd-gU": (None, MAP_AND_SCORE), "y5mLcMDKhA": ("1728:972:0:54", []), "bls_gnuo6bQ": ("1712:964:8:58", []),
-          "Nt-0qipdSfk": (None, [])}
+          "Nt-0qipdSfk": (None, []), "hjDXclS8FCo": (None, MAP_AND_SCORE), "XD7pOGqj5AI": (None, [])}
 PIPELINE_FPS, MARGIN = 30, 10     # modal_app.PIPELINE_FPS / PIPELINE_FPS_MARGIN
 PY = sys.executable
 

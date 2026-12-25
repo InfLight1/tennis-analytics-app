@@ -22,7 +22,7 @@ K_DRAG = 1.9e-4          # 1/cm, tennis ball
 R_BALL = 3.3
 NET_X = 1188.5
 COURT_L, COURT_W = 2377.0, 823.0
-ALLEY = float(config.DOUBLES_ALLEY)
+WID, ALLEY = float(config.TABLE_H), float(config.DOUBLES_ALLEY)
 
 P = dict(                # every tunable number
     sig_px=7.0,          # pixel noise of a box centre (4K)
@@ -33,7 +33,11 @@ P = dict(                # every tunable number
     c_rally=14.0,
     rest_s=2.0,          # nobody serves again sooner than this after a rally
     land_s=2.6,          # a shot lands within this
-    land_score=5.0,      # how well the flight up from a seen landing must fit
+    turn_from=0.25,      # a seen landing (turning_points, 4K px): not sooner than this after the hit (s)
+    turn_frames=5, turn_side=3, turn_gap=5,        # frames looked at on each side, needed there, and missing between them
+    turn_px=6.0, turn_rise=10.0,                   # how far off a smooth path, and how far down and up
+    turn_seen=0.5, turn_min=5, turn_off=40.0,      # share and number of the balls that lie on the shot's flight to it, how closely
+    turn_start=0.4,      # s: half of those this soon after the hit as well
     land_net=50.0,       # cm from the net: a ball that comes down here was stopped by it
     land_late=0.5,       # s after the expected landing: later is the second bounce
     seen_to_ground=0.1,  # s of unseen flight allowed before an extrapolated landing may be called in
@@ -49,6 +53,7 @@ P = dict(                # every tunable number
     prior_w=0.5,
     border_px=3.1, depth_sig=0.6, size_w=0.7,
     person_cm=172.0, feet_px=8.0,        # doubles: how tall a player is, and how far off the feet of a box can be
+    beside_net=80.0,     # doubles: someone further outside the sidelines than this (cm) at the net is on a bench or a chair
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
 )
@@ -111,7 +116,9 @@ def team_positions(players, cam):
     ray = cam.rays(np.c_[mx, d.y2])[:, :2]
     pos = cam.pos[:2] + ray / np.linalg.norm(ray, axis=1, keepdims=True) * depth[:, None]
     d = d.assign(x=pos[:, 0], y=pos[:, 1])
-    d = d[(d.y > -350 - ALLEY) & (d.y < 1170 + ALLEY) & (d.x > -900) & (d.x < 3300)].sort_values(["track_id", "frame"])
+    room = np.minimum(P["beside_net"] + 0.45 * np.maximum((d.x - NET_X).abs() - 500, 0), 350)
+    d = d[(d.y > -ALLEY - room) & (d.y < WID + ALLEY + room) & (d.x > -900) & (d.x < 3300)]
+    d = d.sort_values(["track_id", "frame"])
     d[["x", "y"]] = d.groupby("track_id")[["x", "y"]].transform(lambda v: v.rolling(15, center=True, min_periods=1).median())
     return d
 
@@ -886,32 +893,79 @@ def _toss_bonus(fl, times):
 
 
 # ------------------------------------------------------------------ where the last shot went
-def seen_landing(fl, frame, next_frame, expected=None):
-    """The first bounce that can be seen after a rally's last hit: the ball drops to a lowest point in the picture and
-    flies on upwards from the ground there. Works without the flight before it (a lob leaves the picture).
-    Returns (frame, segment after the bounce) or None. expected: frame the flight before it should land."""
-    fps = fl.fps
+def turning_points(fl, start, stop):
+    """Where the ball comes down in the picture and goes up again, on a smooth path on both sides: off the ground, the fence
+    or a racket. -> [(frame, (x, y))], between two frames or in a short gap if need be."""
+    n, out = P["turn_frames"], []
+    for i in range(*np.searchsorted(fl.f, [start, stop + 1])):
+        if i + 1 >= len(fl.f) or fl.f[i + 1] - fl.f[i] > P["turn_gap"]:
+            continue
+        b, c = fl.f[i], fl.f[i + 1]
+        sides = []
+        for lo, hi in ((np.searchsorted(fl.f, b - n), i + 1), (i + 1, np.searchsorted(fl.f, c + n, "right"))):
+            t, xy = (fl.f[lo:hi] - b).astype(float), fl.px[lo:hi]
+            if hi - lo < P["turn_side"] or xy[:, 1].max() > fl.px[len(sides) + i, 1]:
+                break
+            fit = np.polyfit(t, xy, 1 if hi - lo < 5 else 2)
+            if np.abs(np.stack([np.polyval(fit[:, k], t) for k in (0, 1)], 1) - xy).mean() > P["turn_px"]:
+                break
+            sides.append((fit, xy[-1, 1] - xy[0, 1]))
+        if len(sides) < 2 or sides[0][1] < P["turn_rise"] or -sides[1][1] < P["turn_rise"]:
+            continue
+        t = np.linspace(-0.5, c - b + 0.5, 41)
+        down, up = (np.stack([np.polyval(fit[:, k], t) for k in (0, 1)], 1) for fit, _ in sides)
+        k = int(np.argmin(np.abs(down[:, 1] - up[:, 1])))
+        low = (down[k] + up[k]) / 2
+        out.append((int(round(b + t[k])), np.array([low[0], max(low[1], fl.px[i, 1], fl.px[i + 1, 1])])))
+    return out
+
+
+def on_the_way_to(fl, land, frame, stop):
+    """Do the balls seen after a hit in `frame` lie on one flight that comes down at `land` (court cm) in frame `stop`?
+    Those right after the hit as well: another ball may come down there."""
+    i = np.arange(*np.searchsorted(fl.f, [frame + 1, stop + 1]))
+    if len(i) < P["turn_min"]:
+        return False
+    t = (fl.f[i] - stop) / fl.fps
+    near = np.ones(len(i))
+    v, spin = np.zeros(3), 0.0
+    for scale in (400.0, 150.0, 60.0, P["turn_off"], P["turn_off"], P["turn_off"]):
+        middle = v - np.array([0, 0, -G]) * (stop - frame) / fl.fps / 2
+        acc = np.array([0, 0, -G]) - K_DRAG * np.linalg.norm(middle) * middle * bool(v.any())
+        depth = np.maximum((land + v * t[:, None] + 0.5 * acc * t[:, None] ** 2) @ fl.d_row + fl.d_off, 250.0)
+        w = (np.sqrt(near) * fl.cam.f / depth / P["turn_off"])[:, None]
+        A = np.concatenate([fl.n[i] * t[:, None, None], (fl.n[i][..., 2] * 0.5 * t[:, None] ** 2)[..., None]], -1) * w[..., None]
+        b = (fl.rhs[i] - np.einsum("ijk,ik->ij", fl.n[i], land + 0.5 * acc * t[:, None] ** 2)) * w
+        A, b = A.reshape(-1, 4), b.ravel()
+        x = np.linalg.solve(A.T @ A + np.diag([1e-8, 1e-8, 1e-8, 1 / 300.0 ** 2]), A.T @ b)
+        v, spin = x[:3], x[3]
+        path = land + v * t[:, None] + 0.5 * (acc + [0, 0, spin]) * t[:, None] ** 2
+        off = np.linalg.norm(fl.cam.project(path)[0] - fl.px[i], axis=1)
+        near = 1 / (1 + (off / scale) ** 2) ** 2
+    on = off < P["turn_off"]
+    first = on[fl.f[i] <= frame + P["turn_start"] * fl.fps]
+    return on.sum() >= max(P["turn_min"], P["turn_seen"] * len(i)) and (not len(first) or first.mean() >= 0.5)
+
+
+def seen_landing(fl, frame, side, next_frame, expected=None):
+    """The first bounce that can be seen after a rally's last hit. The ground under the turning point is the landing spot.
+    Off the fence or a player instead, the spot is too far from the camera: at the far end still out, but at the near end a long
+    ball can look in (all 5 of 5 such calls were right on the tuning matches, so there is no rule for it).
+    Returns (frame, x, y, sigma) or None. expected: frame the flight before it should land."""
+    fps, ahead = fl.fps, 1 if side == "near" else -1
     stop = min(frame + int(P["land_s"] * fps), next_frame - 5)
-    a, z = np.searchsorted(fl.f, [frame + int(0.25 * fps), stop + 1])
-    y = fl.px[:, 1]
-    for i in range(a, z):
-        b = int(fl.f[i])
-        before, after = np.searchsorted(fl.f, [b - 5, b + 6])
-        if i - before < 3 or after - i - 1 < 3 or y[i] < y[before:after].max():
-            continue
-        if y[i] - y[before] < 10 or y[i] - y[after - 1] < 10:
-            continue
-        if expected is not None and b - expected > P["land_late"] * fps:
-            return None                              # that would be its second bounce
-        ends = np.array([b + n for n in (8, 12, 16)])
-        side = BN if fl.cam.ground(fl.px[i:i + 1], R_BALL)[0][0] < NET_X else BF
-        o = fl.score(np.full(3, b), ends, np.full(3, side), np.full(3, EN))
-        k = int(np.argmax(o[0]))
-        if o[0][k] < P["land_score"]:
-            continue
-        if abs(o[1][k][0] - NET_X) < P["land_net"]:
-            return None                              # dropped at the net
-        return b, dict(ta=side, p0=o[1][k], v0=o[3][k], s0=o[5][k])
+    if expected is not None:
+        stop = min(stop, expected + int(P["land_late"] * fps))       # later would be its second bounce
+    for b, low in turning_points(fl, frame + int(P["turn_from"] * fps), stop):
+        x, y = fl.cam.ground(low[None], R_BALL)[0]
+        if not np.isfinite(x):                       # above the horizon: over the fence
+            return None
+        if not on_the_way_to(fl, np.array([x, y, R_BALL]), frame, b):
+            continue                                 # another ball
+        if (x - NET_X) * ahead < P["land_net"]:
+            return None                              # dropped at the net, or never got there
+        rng = np.hypot(x - fl.cam.pos[0], y - fl.cam.pos[1])
+        return b, x, y, np.array([rng ** 2 / (fl.cam.f * fl.cam.pos[2]) * 5.0 + 10, rng / fl.cam.f * 5.0 + 10])
     return None
 
 
@@ -1049,19 +1103,18 @@ def to_rows(rallies, fl):
         ev = sorted(ev + lost, key=lambda e: e["frame"])
         nxt = rallies[rid][0]["fa"] if rid < len(rallies) else int(fl.f[-1]) + 100
         if len(ev) > 1 and ev[-1]["event_type"] == "net" and ev[-2]["event_type"] == "hit":
-            land = seen_landing(fl, ev[-2]["frame"], nxt)
-            if land and (land[1]["ta"] == BN) == (ev[-2]["player_side"] == "far"):
+            if seen_landing(fl, ev[-2]["frame"], ev[-2]["player_side"], nxt):
                 ev.pop()                                     # it came down on the other side, so no net
         if ev and ev[-1]["event_type"] == "hit":
             r = last_shot(fl, ev[-1]["frame"], ev[-1]["player_side"], nxt)
             if r and r[0] == "net" and seen_at_net(fl.at_net, r[1], fl.fps) < P["at_net"]:
                 r = None                                     # nobody saw where that shot ended
-            land = seen_landing(fl, ev[-1]["frame"], nxt, r[1] if r and r[0] == "bounce" else None)
-            if land and (land[1]["ta"] == BN) == (ev[-1]["player_side"] == "far"):
-                xy, sg = _bounce_spot(None, land[1], fl, land[0])
-                ev.append(dict(frame=land[0], event_type="bounce", player_side="", table_x=xy[0], table_y=xy[1],
+            land = seen_landing(fl, ev[-1]["frame"], ev[-1]["player_side"], nxt, r[1] if r and r[0] == "bounce" else None)
+            if land:
+                fr, x, y, sg = land
+                ev.append(dict(frame=fr, event_type="bounce", player_side="", table_x=x, table_y=y,
                                estimated=False, pos_source="measured", pos_offset_frames=0.0, shot_type="",
-                               sigma_x=sg[0], sigma_y=sg[1], in_bounds=_in_bounds(xy, sg, fl.alley)))
+                               sigma_x=sg[0], sigma_y=sg[1], in_bounds=_in_bounds(np.array([x, y]), sg, fl.alley)))
             elif r is not None:
                 kind, fr, x, y, sg = r
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,

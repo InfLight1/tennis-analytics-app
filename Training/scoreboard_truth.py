@@ -33,19 +33,37 @@ PLAIN = {"Zi5lvqmDCoM_s1": dict(rows=((25, 95), (108, 175)), dot=(220, 246), dig
          "5fTw6ytQS60": dict(rows=((28, 84), (90, 148)), dot=(296, 322), digits=360, tall=(20, 40)),
          "lTyVR5LnRr8": dict(rows=((22, 64), (70, 110)), dot=(336, 362), digits=376, tall=(16, 34)),
          "JjTnY3O61Jw": dict(rows=((24, 74), (80, 130)), dot=(314, 342), digits=366, tall=(18, 38)),
-         "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(16, 34))}
+         "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(16, 34)),
+         "hjDXclS8FCo": dict(rows=((25, 95), (108, 175)), dot=(254, 284), digits=320, tall=(24, 45), any_points=True)}
 # Boards with a yellow games box and white points beside it: rows, serve dot (white, or black off the panel),
 # games box and points box.
 BOXED = {"y5mLcMDKhA": dict(rows=((776, 838), (854, 918)), dot=(180, 205), games=(541, 604), points=(612, 706)),
          "bls_gnuo6bQ": dict(rows=((853, 917), (937, 999)), dot=(38, 74), games=(407, 470), points=(478, 572)),
          "Nt-0qipdSfk": dict(rows=((909, 954), (967, 1011)), dot=(14, 38), games=(281, 320), points=(325, 384),
                              white_games=True, black_dot=True)}
+# Boards with one column per set: rows, serve dot, panel colour (hue from, to, x from, to), points and set columns with how
+# their digits stand out (white, light or dark). Each has its own font.
+COLUMNS = {"XD7pOGqj5AI": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318, 342), panel=(60, 85, 400, 560), points=(350, 390, "dark"),
+                               sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
+           "mqlqrA7Vk7Q": dict(font="tq", rows=((65, 142), (149, 222)), dot=(70, 104), panel=(85, 100, 488, 562), points=(572, 672, "white"),
+                               sets=((360, 420, "light"), (424, 482, "light"), (490, 560, "white")), tall=(34, 64))}
 CLIP_TAIL_S = 2.0                  # its score changes this long before each point's clip ends
 PLAIN_BOARD = (0, 10, 600, 185)
 DIGIT_X0 = 440                     # game digits sit right of the names and the serve dot
 GLYPH = (24, 40)                   # w, h of a normalized glyph
 MATCH_MAX = 0.12                   # mean pixel disagreement allowed for a template match
 POINTS = {"0": 0, "15": 1, "30": 2, "40": 3, "A": 4}
+
+
+FONTS = ("sv", "bx", *(b["font"] for b in COLUMNS.values()))        # templates of a font start with its two letters
+
+
+def board_of(vid):
+    """(layout, font) of a video's scoreboard; ({}, "") = the board with a white points box."""
+    for boards, font in ((PLAIN, "sv"), (BOXED, "bx"), (COLUMNS, "")):
+        if vid in boards:
+            return boards[vid], font or boards[vid]["font"]
+    return {}, ""
 
 
 def norm(mask):
@@ -163,10 +181,29 @@ def read_boxed_row(img, hsv, board, row, tpl, unknown):
     return ["".join(games)], "".join(points).replace("AD", "A"), bool(dot)
 
 
+def read_column_row(img, hsv, board, row, tpl, unknown):
+    """read_row for a board with one column per set."""
+    band = slice(*board["rows"][row])
+    img, hsv = img[band], hsv[band]
+    h0, h1, x0, x1 = board["panel"]
+    panel = (hsv[..., 0] >= h0) & (hsv[..., 0] <= h1) & (hsv[..., 1] > 90)
+    if panel[:, x0:x1].mean() < 0.3:
+        return None
+    high = img.max(axis=2)
+    masks = {"white": img.min(axis=2) > 170, "light": high > 130, "dark": high < 130}
+    on_board = lambda c: (panel | (high < 90))[:, c[0]:c[1]].mean() > 0.3
+    read = lambda c: digits_in(masks[c[2]][:, c[0]:c[1]], board["tall"], tpl, unknown)
+    sets, points = [read(c) if on_board(c) else [] for c in board["sets"]], read(board["points"])
+    if None in sets or not points or not any(sets):
+        return None
+    dot = masks["light"][8:-8, board["dot"][0]:board["dot"][1]].mean() > 0.1
+    return ["".join(n) for n in sets if n], "".join(points).upper().replace("AD", "A"), bool(dot)
+
+
 def sample(video, step, vid):
     """ffmpeg decodes once and hands over only the board area, every step seconds (seeking 4K is too slow)."""
-    board, font = PLAIN.get(vid) or BOXED.get(vid), "sv" if vid in PLAIN else "bx" if vid in BOXED else ""
-    x0, y0, x1, y1 = PLAIN_BOARD if vid in PLAIN else (0, 0, 760, 1080) if vid in BOXED else BOARD
+    board, font = board_of(vid)
+    x0, y0, x1, y1 = PLAIN_BOARD if vid in PLAIN else (0, 0, 760, 1080) if board else BOARD
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS)
     cap.release()
@@ -174,8 +211,8 @@ def sample(video, step, vid):
     proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-an", "-vf",
                              f"fps=1/{step},scale=1920:1080:flags=area,crop={w}:{h}:{x0}:{y0 - MOVED_UP.get(vid, 0)}",
                              "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], stdout=subprocess.PIPE)
-    tpl = [t for t in load_templates() if (t[0][:2] if t[0][:2] in ("sv", "bx") else "") == font]
-    read = read_plain_row if vid in PLAIN else read_boxed_row
+    tpl = [t for t in load_templates() if (t[0][:2] if t[0][:2] in FONTS else "") == font]
+    read = read_plain_row if vid in PLAIN else read_boxed_row if vid in BOXED else read_column_row
     unknown, rows, i = [], [], 0
     while True:
         buf = proc.stdout.read(w * h * 3)
@@ -248,7 +285,7 @@ def main():
         d = TPL / "_unknown"
         d.mkdir(parents=True, exist_ok=True)
         for i, g in enumerate(unknown):
-            cv2.imwrite(str(d / f"{'sv' if a.vid in PLAIN else 'bx' if a.vid in BOXED else ''}{a.vid}_{i:03d}.png"), g.astype(np.uint8) * 255)
+            cv2.imwrite(str(d / f"{board_of(a.vid)[1]}{a.vid}_{i:03d}.png"), g.astype(np.uint8) * 255)
         print(f"{len(unknown)} unknown glyphs saved to {d}; label them and rerun")
     states = [(f, state_of(t, b)) for f, t, b in rows]
     stable, last, run = [], None, []

@@ -15,7 +15,7 @@ VIDEO_PATH = VIDEOS_DIR / "Tennis1.mp4"
 
 # ── Models ────────────────────────────────────────────────────────────────
 BALL_MODEL_PATH   = BASE_DIR / "Training" / "runs" / "detect" / "tennis_ball_v1-5" / "weights" / "best.pt"
-PLAYER_MODEL_PATH = CODE_DIR / "yolov8n.pt"   # generic YOLOv8n person detector
+PLAYER_MODEL_PATH = CODE_DIR / "yolo26s.pt"   # generic person detector
 
 # ── Pipeline artifacts (intermediate + final outputs) ────────────────────
 RAW_CSV       = CODE_DIR / "raw_detection.csv"

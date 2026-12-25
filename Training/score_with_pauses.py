@@ -6,6 +6,7 @@ saved ball and player boxes, and scores the result against the on-screen scorebo
 or picks up balls), so real recordings are a bit harder than this.
 """
 import argparse
+from collections import deque
 import contextlib
 import io
 from pathlib import Path
@@ -15,6 +16,7 @@ import sys
 import cv2
 import numpy as np
 import pandas as pd
+from scipy.optimize import linear_sum_assignment
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "Code"), str(ROOT / "Training")]
@@ -33,41 +35,78 @@ W, H, TOP = 480, 270, 70        # small gray pictures, without the strip that ho
 
 
 def picture_change(video):
-    """Per frame: how much of the picture changed since the frame before (per mille)."""
+    """Per frame i: how much of the picture (per mille) changed over i-1 > i and over i-3 > i+2."""
     cmd = ["ffmpeg", "-loglevel", "error", "-i", str(video), "-an", "-vf", f"scale={W}:{H}:flags=area",
            "-f", "rawvideo", "-pix_fmt", "gray", "-"]
-    change, before = [0.0], None
+    apart = lambda a, b: float((np.abs(a - b) > 18).mean() * 1000)
+    last, change = deque(maxlen=6), []
     with subprocess.Popen(cmd, stdout=subprocess.PIPE) as p:
         while len(b := p.stdout.read(W * H)) == W * H:
-            g = np.frombuffer(b, np.uint8).reshape(H, W)[TOP:].astype(np.int16)
-            if before is not None:
-                change.append(float((np.abs(g - before) > 18).mean() * 1000))
-            before = g
-    return np.array(change)
+            last.append(np.frombuffer(b, np.uint8).reshape(H, W)[TOP:].astype(np.int16))
+            if len(last) == 6:
+                change.append((apart(last[2], last[3]), apart(last[0], last[5])))
+    return np.pad(np.array(change).reshape(-1, 2), ((3, 2), (0, 0)))
 
 
-def spikes(change, ratio, floor):
+def spikes(step, ratio, floor):
     """Frames that changed far more than the frames around them."""
     out = []
-    for i in range(4, len(change) - 4):
-        around = max(change[i - 3:i].max(), change[i + 1:i + 4].max(), 1.5)
-        if change[i] > floor and change[i] > ratio * around:
+    for i in range(4, len(step) - 4):
+        around = max(step[i - 3:i].max(), step[i + 1:i + 4].max(), 1.5)
+        if step[i] > floor and step[i] > ratio * around:
             out.append(i)
     return out
 
 
+def near_moved(players, court, i):
+    """How far (cm) the near players moved between frame i-1 and i, NaN when there is nobody to compare."""
+    if players.x1.isna().all():
+        return np.nan
+    d = serve_formation.court_positions(players, court)
+    d = d[d.cx.between(-900, serve_formation.NET) & d.cy.between(-380, 1220)]
+    before, after = (d.loc[d.frame == f, ["cx", "cy"]].to_numpy(float) for f in (i - 1, i))
+    apart = np.abs(before[:, None] - after[None]).sum(axis=2)
+    pairs = linear_sum_assignment(apart)
+    return apart[pairs].mean() if len(pairs[0]) else np.nan
+
+
+def doubles_cuts(change, players, court):
+    """Frames where nearly the whole change of 5 frames comes at once and the near players jump (with nobody near: where it
+    comes far faster than usual, counting repeated pictures before it)."""
+    step, over = change.T
+    repeated = step < 0.12 * np.maximum(over, 3)
+    run = np.zeros(len(step), int)                      # repeated pictures right before this one
+    for i in range(1, len(step)):
+        run[i] = run[i - 1] + 1 if repeated[i - 1] else 0
+    speed = np.where(repeated, np.nan, step / (run + 1))
+    in_frame = dict(tuple(players.groupby("frame")))
+    found = []
+    for i in range(12, len(step) - 12):
+        if step[i] <= 5 or step[i] < step[i - 10:i + 11].max() or step[i] <= 0.75 * max(over[i], 1):
+            continue
+        around = np.r_[speed[i - 10:i], speed[i + 1:i + 11]]
+        usual = max(np.nanpercentile(around, 75), 1) if np.isfinite(around).any() else 1
+        moved = near_moved(pd.concat([in_frame.get(f, players[:0]) for f in (i - 1, i)]), court, i)
+        if moved >= 90 or np.isnan(moved) and speed[i] > 3 * usual:
+            found.append(i)
+    return found
+
+
 def find_cuts(change, players, court, doubles=False):
-    """A strong picture spike, or a weak one where the players jump too. Doubles: spikes only, no single player to follow."""
+    """Singles: a strong picture spike, or a weak one where the players jump too. Doubles: see doubles_cuts."""
+    step = change[:, 0]
     if doubles:
-        found = spikes(change, 2.0, 5.0)
+        found = doubles_cuts(change, players, court)
     else:
         jumps = serve_formation.cuts(serve_formation.tracks(players, court))
-        weak = [c for c in spikes(change, 1.4, 4.0) if any(abs(c - j) <= 4 for j in jumps)]
-        found = {*spikes(change, 2.5, 6.0), *weak}
+        weak = [c for c in spikes(step, 1.4, 4.0) if any(abs(c - j) <= 4 for j in jumps)]
+        found = {*spikes(step, 2.5, 6.0), *weak}
     cuts = []
     for c in sorted(found):
         if not cuts or c - cuts[-1] > 20:
             cuts.append(c)
+        elif step[c] > step[cuts[-1]]:                  # a swing just before the cut can look like one
+            cuts[-1] = c
     return np.array(cuts, int)
 
 
@@ -75,9 +114,9 @@ def waiting(players, starts):
     """Player boxes with everyone standing still for WAIT_S before each clip (starts: its first frame, on the longer clock)."""
     held = []
     for c in starts:
-        first = players[(players.frame >= c) & (players.frame < c + 3)]
+        first = players[(players.frame >= c) & (players.frame < c + 5)]
         if len(first):
-            first = first[first.frame == first.frame.min()]
+            first = first[first.frame == first.groupby("frame").size().idxmax()]      # the tracker needs a frame or two after a cut
             held += [first.assign(frame=c - k) for k in range(1, int(WAIT_S * FPS) + 1) if c - k >= 0]
     return pd.concat([players, *held], ignore_index=True).sort_values("frame", kind="stable").reset_index(drop=True)
 

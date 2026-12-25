@@ -5,7 +5,7 @@ Checks doubles detection (people_finder.py + aim_guide.players_on_court) on the
 hand-checked test frame at the size hands-free sends (1280 wide): the singles
 match must count 2 players on court, and the same picture with both players
 copied to the other half of their end (a doubles-like picture) must count 4.
-Skips if ultralytics, the test frame or yolov8n.pt isn't there.
+Skips if ultralytics, the test frame or yolo26s.pt isn't there.
 
 Run directly:
     python Code/test_people_finder.py
@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 MAIN = os.path.join(HERE, "..", "..", "Tennis Performance App")
 FRAME = next((p for p in [os.path.join(HERE, "..", "Diagnostics", "calib_test_frame_clip2.jpg"),
                           os.path.join(MAIN, "Diagnostics", "calib_test_frame_clip2.jpg")] if os.path.exists(p)), None)
-MODEL = next((p for p in [os.path.join(HERE, "yolov8n.pt"), os.path.join(MAIN, "Code", "yolov8n.pt")]
+MODEL = next((p for p in [os.path.join(HERE, "yolo26s.pt"), os.path.join(MAIN, "Code", "yolo26s.pt")]
               if os.path.exists(p)), None)
 
 if __name__ == "__main__":
@@ -31,7 +31,7 @@ if __name__ == "__main__":
         print("SKIP: ultralytics not installed")
         sys.exit(0)
     if not FRAME or not MODEL:
-        print("SKIP: test frame or yolov8n.pt not found")
+        print("SKIP: test frame or yolo26s.pt not found")
         sys.exit(0)
     import aim_guide
     import people_finder

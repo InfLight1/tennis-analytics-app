@@ -19,7 +19,9 @@ SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "
               "YCRwTk-vIWs": "exam", "6yZtZLDnrpA": "exam",
               "lTyVR5LnRr8": "dev", "JjTnY3O61Jw": "dev", "y5mLcMDKhA": "dev",      # doubles, split fixed before any scoring
               "5fTw6ytQS60": "exam", "7xlUkHCd-gU": "exam", "bls_gnuo6bQ": "exam", "Nt-0qipdSfk": "exam",
-              "VmAJb-1wqdE": "dev", "Zi5lvqmDCoM_s1": "exam"}  # VmAJb: scored once Dec 22, then used for tuning
+              "VmAJb-1wqdE": "dev", "Zi5lvqmDCoM_s1": "exam",  # VmAJb: scored once Dec 22, then used for tuning
+              # ball training videos that show a score: fine for tuning the point rules, not for judging a ball model
+              "hjDXclS8FCo": "dev", "mqlqrA7Vk7Q": "dev", "XD7pOGqj5AI": "dev"}    # day singles, night singles, day doubles
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT)
 
 

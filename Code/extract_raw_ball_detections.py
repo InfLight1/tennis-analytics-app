@@ -14,6 +14,7 @@ Usage:
 
 import argparse
 import csv
+import itertools
 import time
 
 import cv2
@@ -66,7 +67,8 @@ def main():
         k *= vw / a.width
     else:
         a.width = None
-    frames = motion_frames.read_frames(cap, a.width, motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if a.motion else 0)
+    step = motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if a.motion else 0
+    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, a.width, step))
     zoom_box = None
     if a.far_zoom_matrix:
         import numpy as np
@@ -82,25 +84,21 @@ def main():
         w = csv.writer(f)
         w.writerow(["frame", "pixel_x", "pixel_y", "x1", "y1", "x2", "y2", "confidence"])
         fn = 0
-        for frame, ball_in in frames:
-            if fn > a.end_frame:
-                break
-            r = model(ball_in, conf=a.conf, imgsz=a.imgsz, verbose=False, **detection.fp16_kwargs(a.half))[0]
+        wanted = itertools.islice(frames, a.end_frame + 1)
+        for frame, r, pr in detection.both_models(model, player_model, wanted, a.conf, a.imgsz, detection.fp16_kwargs(a.half)):
             found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
             if zoom_box:
                 if a.far_split:
                     zx0, zy0, zx1, zy1 = zoom_box
                     found = [(b, c) for b, c in found
                              if not (zx0 <= (b[0] + b[2]) / 2 <= zx1 and zy0 <= (b[1] + b[3]) / 2 <= zy1)]
-                found += detection.far_zoom_boxes(zoom_model, ball_in, zoom_box, [b for b, _ in found], a.conf,
+                found += detection.far_zoom_boxes(zoom_model, r.orig_img, zoom_box, [b for b, _ in found], a.conf,
                                                   detection.fp16_kwargs(a.half))
             for (x1, y1, x2, y2), c in found:
                 x1, y1, x2, y2 = x1 * k, y1 * k, x2 * k, y2 * k
                 w.writerow([fn, (x1 + x2) / 2, (y1 + y2) / 2, x1, y1, x2, y2, c])
             if player_model is not None:
                 import supervision as sv
-                pr = player_model(frame, classes=[0], conf=config.PLAYER_CONF_THRESHOLD,
-                                  imgsz=config.INFERENCE_IMGSZ, verbose=False)[0]
                 det = tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
                 for i, (x1, y1, x2, y2) in enumerate((det.xyxy * k).tolist()):
                     pw.writerow([fn, "player", int(det.tracker_id[i]), (x1 + x2) / 2, (y1 + y2) / 2,

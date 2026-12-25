@@ -1,12 +1,12 @@
 """Three moments of video in one picture, for the motion ball model: blue = a moment before, green = the frame
 itself, red = a moment after, each in grey. A moving ball leaves a coloured streak; things that stand still
 (lights, posts, balls lying on court, painted lines) stay grey. ~1/30 s between moments at any frame rate."""
+import itertools
 from pathlib import Path
 import queue
 import threading
 
 import cv2
-import numpy as np
 
 
 def reads_motion(weights):
@@ -19,9 +19,12 @@ def step_of(fps):
     return max(1, int(round((fps or 30) / 30)))
 
 
+def grey(frame):
+    return frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+
 def motion_image(before, now, after):
-    g = lambda f: f if f.ndim == 2 else cv2.cvtColor(f, cv2.COLOR_BGR2GRAY)
-    return np.dstack([g(before), g(now), g(after)])
+    return cv2.merge([grey(before), grey(now), grey(after)])
 
 
 def read_frames(cap, width, k):
@@ -36,14 +39,21 @@ def read_frames(cap, width, k):
                 break
             if width:
                 fr = cv2.resize(fr, (width, int(round(fr.shape[0] * width / fr.shape[1]))), interpolation=cv2.INTER_AREA)
-            buf[nxt] = fr
+            buf[nxt] = fr, grey(fr) if k else None
             nxt += 1
         if n not in buf:
             return
-        fr = buf[n]
-        yield fr, (motion_image(buf[max(0, n - k)], fr, buf[min(nxt - 1, n + k)]) if k else fr)
+        fr, now = buf[n]
+        yield fr, (motion_image(buf[max(0, n - k)][1], now, buf[min(nxt - 1, n + k)][1]) if k else fr)
         buf.pop(n - k, None)   # the next frame needs n + 1 - k onwards
         n += 1
+
+
+def in_groups(items, size=8):
+    """Lists of `size` items (the last one shorter): the models are up to twice as fast on several pictures at once."""
+    items = iter(items)
+    while group := list(itertools.islice(items, size)):
+        yield group
 
 
 def read_ahead(items, size=8):
