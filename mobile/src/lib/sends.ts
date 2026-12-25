@@ -1,7 +1,7 @@
 // What the player sees about matches on their way to a report.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listSends, onSendsChange, removeSend, updateSendSignIn, type Send } from '../../modules/advantage-send';
-import { apiGet } from './api';
+import { apiGet, apiPost, type ApiError } from './api';
 import { useAuth } from './auth';
 
 export function formatBytes(bytes: number): string {
@@ -22,8 +22,8 @@ export function sendLine(s: Send): string {
 
 export const sendShare = (s: Send) => (s.totalBytes ? Math.min(1, s.sentBytes / s.totalBytes) : 0);
 
-export type Tracked = Send & { reportReady?: boolean; serverProblem?: string };
-type Status = { stage?: string; message?: string; report_ready?: boolean };
+export type Tracked = Send & { reportReady?: boolean; serverProblem?: string; canRetry?: boolean };
+type Status = { stage?: string; message?: string; report_ready?: boolean; can_retry?: boolean };
 const POLL_MS = 20_000;
 
 // Sends in progress, plus finished ones still being analysed.
@@ -53,7 +53,7 @@ export function useSends() {
         const st = await apiGet<Status>(`/api/status/${jobId}`, creds).catch(() => null);
         if (!st) continue;
         if (st.report_ready || st.stage === 'done') extra.current[jobId] = { reportReady: true };
-        else if (st.stage === 'error') extra.current[jobId] = { serverProblem: st.message || "This match couldn't be analysed." };
+        else if (st.stage === 'error') extra.current[jobId] = { serverProblem: st.message || "This match couldn't be analysed.", canRetry: !!st.can_retry };
       }
       load();
     };
@@ -68,5 +68,16 @@ export function useSends() {
     load();
   }, [load]);
 
-  return { sends, dismiss };
+  // Analyse a failed match again from the video the server already has.
+  const retry = useCallback(async (jobId: string) => {
+    try {
+      await apiPost(`/api/job/${jobId}/retry`, {}, creds);
+      delete extra.current[jobId];
+    } catch (e) {
+      extra.current[jobId] = { serverProblem: (e as Error).message, canRetry: (e as ApiError).status === 0 };
+    }
+    load();
+  }, [creds, load]);
+
+  return { sends, dismiss, retry };
 }
