@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 import pandas as pd
 import player_profile as profile
+import point_review
 from test_rally_outcomes import ev
 
 
@@ -57,6 +58,18 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual((top["id"], top["points"], top["chances"], len(top["moments"])), ("missed_returns", 5, 6, 5))
         self.assertEqual({w["id"]: w["out_of"] for w in receiver["weaknesses"] if w["tier"] == "headline"},
                          {"missed_returns": "return points", "errors_net": "points lost"})
+
+    def test_a_point_whose_rally_was_not_seen_counts_but_blames_nothing(self):
+        rows = [dict(e, formation=0, formation_side="near", formation_deuce=True, cut_before=False, pos_source="measured") for e in
+                (ev(1, 100, "hit", "near", 0, 550), ev(1, 130, "bounce", None, 2200, 200, False))]
+        result = report(rows, end_swaps={})
+        lost, won = (result["players"][p]["stats"] for p in ("player_1", "player_2"))
+        self.assertEqual((lost["points_lost"], lost["lost_by"]["unseen"], lost["lost_by"]["double_faults"]), (1, 1, 0))
+        self.assertEqual((won["won_by"]["unseen"], won["avg_rally_shots"], won["rally_length"]["short"]["played"]), (1, None, 0))
+        self.assertEqual(result["review"]["unsure"][0]["ending"], "not_seen")
+        decision = dict(server="player_1", winner="player_1", ending="not_seen")
+        fixed = point_review.project(result, {"1": decision})["players"]["player_1"]["stats"]
+        self.assertEqual((fixed["points_won"], fixed["won_by"]["unseen"], fixed["won_by"]["aces"]), (1, 1, 0))
 
     def test_a_beaten_player_learns_why_when_the_tracking_shows_it(self):
         def rally(i, x, land_y):    # serve, return, then the near player's shot from x that lands in and never comes back

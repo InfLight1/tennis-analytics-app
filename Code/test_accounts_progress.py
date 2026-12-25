@@ -180,6 +180,12 @@ def test_progress():
     check({w["id"]: w["rates"][0] for w in since["weaknesses"]} == {"opponent_at_net": None, "opponent_winners": None},
           "an older report that could not tell the reason is not counted as 0")
     check(since["focus"]["why"].endswith("match."), "no trend from a report that could not tell")
+    old, new = _pl(0, 2, 20), _pl(0, 2, 20)
+    new["stats"]["lost_by"] = {**new["stats"].get("lost_by", {}), "unseen": 3}
+    new["weaknesses"].append({"id": "double_faults", "title": "DF", "points": 2, "top": True})
+    since = progress.build([{"job_id": "a", "date": "2026-11-01", "player": old}, {"job_id": "b", "date": "2026-11-02", "player": new}])
+    check(next(w for w in since["weaknesses"] if w["id"] == "double_faults")["rates"][0] is None,
+          "double faults: older reports counted serves of points nobody saw")
     one = progress.build([{"job_id": "a", "date": "2026-11-01", "player": _pl(8, 4, 20)}])
     check(one["weaknesses"][0]["trend"] == "not enough yet", "one match: no trend claimed")
     check(progress.build([])["focus"] is None, "no matches: no focus")

@@ -16,6 +16,7 @@ import pandas as pd
 
 import config
 import court_camera
+import frame_timing
 
 G = 981.0
 K_DRAG = 1.9e-4          # 1/cm, tennis ball
@@ -276,15 +277,16 @@ def candidate_boxes(cands, f, px, conf=0.12, k=5):
     return frames, out, valid, linked, size
 
 
-def candidate_times(f, px):
-    """Frames where an event could be: velocity jumps, ends of gaps, lowest image points, sparse filler."""
+def candidate_times(f, px, when):
+    """Frames where an event could be: velocity jumps, ends of gaps, lowest image points, sparse filler.
+    when: the true time of each picture, in frames (frame_timing)."""
     n = len(f)
     score = np.zeros(n)
 
     def side(i, idx):
         if len(idx) < 3:
             return None
-        t = (f[idx] - f[i]).astype(float)
+        t = when[idx] - when[i]
         deg = 2 if len(idx) >= 5 else 1
         c = [np.polyfit(t, px[idx, k], deg) for k in (0, 1)]
         return np.array([c[0][-2], c[1][-2]]), np.array([c[0][-1], c[1][-1]])
@@ -343,12 +345,13 @@ def candidate_times(f, px):
 class Flights:
     """Linear fit: parameters p0(3), v0(3), extra vertical acceleration(1)."""
 
-    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0):
+    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0, late=None):
         self.at_net = np.asarray(at_net, int)
         self.setups = setups
         f, px, valid, linked, size = boxes
         self.depth = ball_distance(cam, size)
         self.cam, self.f, self.fps, self.pl = cam, f, fps, players
+        self.when = f + (0.0 if late is None else late[f])    # true time of each picture, in frames (frame_timing)
         self.servers = players if servers is None else servers       # doubles: who serves is not who is near the ball
         self.alley = alley
         self.valid, self.linked = valid, linked
@@ -374,7 +377,7 @@ class Flights:
         idx = lo[:, None] + np.arange(L)[None]
         mask = idx < hi[:, None]
         idx = np.where(mask, idx, 0)
-        t = (self.f[idx] - fa[:, None]) / self.fps
+        t = (self.when[idx] - fa[:, None]) / self.fps
         T = (fb - fa) / self.fps
         n = self.n[idx]                                           # (M,L,2,3)
         A = np.concatenate([n, n * t[:, :, None, None], (n[..., 2] * (0.5 * t[:, :, None] ** 2))[..., None]], -1)
@@ -909,7 +912,7 @@ def turning_points(fl, start, stop):
         b, c = fl.f[i], fl.f[i + 1]
         sides = []
         for lo, hi in ((np.searchsorted(fl.f, b - n), i + 1), (i + 1, np.searchsorted(fl.f, c + n, "right"))):
-            t, xy = (fl.f[lo:hi] - b).astype(float), fl.px[lo:hi]
+            t, xy = fl.when[lo:hi] - b, fl.px[lo:hi]
             if hi - lo < P["turn_side"] or xy[:, 1].max() > fl.px[len(sides) + i, 1]:
                 break
             fit = np.polyfit(t, xy, 1 if hi - lo < 5 else 2)
@@ -918,7 +921,7 @@ def turning_points(fl, start, stop):
             sides.append((fit, xy[-1, 1] - xy[0, 1]))
         if len(sides) < 2 or sides[0][1] < P["turn_rise"] or -sides[1][1] < P["turn_rise"]:
             continue
-        t = np.linspace(-0.5, c - b + 0.5, 41)
+        t = np.linspace(fl.when[i] - b - 0.5, fl.when[i + 1] - b + 0.5, 41)
         down, up = (np.stack([np.polyval(fit[:, k], t) for k in (0, 1)], 1) for fit, _ in sides)
         k = int(np.argmin(np.abs(down[:, 1] - up[:, 1])))
         low = (down[k] + up[k]) / 2
@@ -932,7 +935,7 @@ def on_the_way_to(fl, land, frame, stop):
     i = np.arange(*np.searchsorted(fl.f, [frame + 1, stop + 1]))
     if len(i) < P["turn_min"]:
         return False
-    t = (fl.f[i] - stop) / fl.fps
+    t = (fl.when[i] - stop) / fl.fps
     near = np.ones(len(i))
     v, spin = np.zeros(3), 0.0
     for scale in (400.0, 150.0, 60.0, P["turn_off"], P["turn_off"], P["turn_off"]):
@@ -1194,12 +1197,12 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team):
     else:
         pl, who = closest(team, nframes, f, px), dict(servers=_bridged(deepest(team, nframes)), alley=ALLEY)
     boxes = candidate_boxes(candidates, f, px)
+    parts = [c for c in chunks(f, int(1.8 * fps)) if len(c) >= 8]
+    who["late"] = late = frame_timing.lateness([(f[c], px[c]) for c in parts], int(boxes[0].max()) + 1)
     stretches = []
-    for c in chunks(f, int(1.8 * fps)):
-        if len(c) < 8:
-            continue
+    for c in parts:
         a, z = np.searchsorted(boxes[0], [f[c[0]] - 20, f[c[-1]] + 16])
-        times = candidate_times(f[c], px[c])
+        times = candidate_times(f[c], px[c], f[c] + late[f[c]])
         if len(times) > 1:
             stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups, **who), times))
     if workers > 1:

@@ -12,6 +12,7 @@ import player_profile
 import rally_outcomes
 import score_reader
 import scoring
+from point_rules import NOT_SEEN
 
 
 class ReviewError(ValueError):
@@ -19,7 +20,7 @@ class ReviewError(ValueError):
 
 
 PLAYERS = player_profile.PLAYERS
-ENDINGS = {"net", "wide", "long", "out", "winner", "ace", "double_fault", "first_fault", "no_point"}
+ENDINGS = {"net", "wide", "long", "out", "winner", "ace", "double_fault", "first_fault", "no_point", NOT_SEEN}
 
 
 def source_id(profile):
@@ -88,7 +89,8 @@ def project(base, edits, recount=True):
             sides = {name: "near" if name == near[key] else "far" for name in PLAYERS}
             loser = next((p for p in PLAYERS if p != winner), None) if winner else None
             reason = {"first_fault": "first_serve_fault", "no_point": "between_points",
-                      "winner": "opponent_no_return", "ace": "opponent_no_return"}.get(ending, "opponent_error")
+                      "winner": "opponent_no_return", "ace": "opponent_no_return",
+                      NOT_SEEN: NOT_SEEN}.get(ending, "opponent_error")
             error = "unclassified" if ending == "out" else ending if ending in ("net", "wide", "long") else None
             hitter = row["winner"] if row["reason"] == "opponent_no_return" else row["loser"]
             if "beaten_by" in row and sides.get(winner) != hitter:

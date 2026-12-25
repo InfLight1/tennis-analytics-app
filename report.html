@@ -703,10 +703,10 @@ function ring(value, color, label, ctx) {
 }
 
 function stackedBar(parts, total, verb, palette) {
-  const shown = parts.filter((x) => x.n > 0);
+  const shown = parts.filter((x) => x.n > 0).map((x) => ({ ...x, color: x.slot ? `--${palette}-${x.slot}` : "--line-strong" }));
   if (!total || !shown.length) return `<p class="muted">No points ${verb} yet.</p>`;
-  const bar = shown.map((x) => `<span style="flex:${x.n};background:var(--${palette}-${x.slot})" data-tip="${esc(x.label)}: ${x.n} of ${total} points ${verb} (${Math.round(100 * x.n / total)}%)"></span>`).join("");
-  const legend = shown.map((x) => `<li><i style="background:var(--${palette}-${x.slot})"></i>${esc(x.label)}<span class="n">${x.n}</span></li>`).join("");
+  const bar = shown.map((x) => `<span style="flex:${x.n};background:var(${x.color})" data-tip="${esc(x.label)}: ${x.n} of ${total} points ${verb} (${Math.round(100 * x.n / total)}%)"></span>`).join("");
+  const legend = shown.map((x) => `<li><i style="background:var(${x.color})"></i>${esc(x.label)}<span class="n">${x.n}</span></li>`).join("");
   return `<div class="bar" role="img" aria-label="${esc(shown.map((x) => `${x.label} ${x.n}`).join(", "))}">${bar}</div>
     <ul class="legend">${legend}<li class="total">Total points ${verb}<span class="n">${total}</span></li></ul>`;
 }
@@ -777,7 +777,7 @@ const REVIEW_GROUPS = {
   first_fault: ["First serve fault", "first fault"]
 };
 const ENDINGS = {net:"Net error", wide:"Wide", long:"Long", out:"Out", winner:"Winner in rally",
-  ace:"Unreturned serve", first_fault:"First serve fault", double_fault:"Double fault", no_point:"Not a point"};
+  ace:"Unreturned serve", first_fault:"First serve fault", double_fault:"Double fault", not_seen:"Ending not seen", no_point:"Not a point"};
 function reviewGroup(id) {
   let rows = profile.review?.[id];
   if (!Object.hasOwn(REVIEW_GROUPS, id) || !Array.isArray(rows) || !rows.length) return null;
@@ -809,7 +809,7 @@ function describeCall(row) {
   return winner ? `${winner} won · ${result}` : result;
 }
 // The other player won: then the last shot was not a miss but a winner, or the other way round.
-const FLIPPED = {net:"winner", wide:"winner", long:"winner", out:"winner", winner:"out", ace:"double_fault", double_fault:"ace"};
+const FLIPPED = {net:"winner", wide:"winner", long:"winner", out:"winner", winner:"out", ace:"double_fault", double_fault:"ace", not_seen:"not_seen"};
 let savingCall = false;
 function renderCallPanel() {
   const panel = $("callPanel");
@@ -1148,12 +1148,14 @@ function barParts(s) {
       { label: "Double faults", n: s.lost_by.double_faults, slot: 5 },
       { label: "Missed returns", n: s.lost_by.missed_returns || 0, slot: 6 },
       { label: "Opponent's shot not returned", n: s.lost_by.opponent_winners, slot: 7 },
+      { label: "Ending not seen", n: s.lost_by.unseen || 0 },
     ],
     wonParts: [
       { label: "Their shot not returned", n: s.won_by.winners, slot: 1 },
       { label: "Serve not returned", n: s.won_by.aces, slot: 2 },
       { label: "Opponent missed", n: s.won_by.opponent_errors, slot: 3 },
       { label: "Opponent double faults", n: s.won_by.opponent_double_faults, slot: 4 },
+      { label: "Ending not seen", n: s.won_by.unseen || 0 },
     ],
   };
 }

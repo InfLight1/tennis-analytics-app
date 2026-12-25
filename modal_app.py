@@ -1112,16 +1112,15 @@ def _alert_players(job_id: str, title: str, body: str):
 
 
 # The point rules count frames at 30 fps (config.TRACKER_FRAME_RATE). A faster video (60 fps
-# filming) is rewritten at 30 fps once, before anything else reads it (~1.5 s per 20 s of 1080p60
+# filming) is thinned to about 30 fps once, before anything else reads it (~1.5 s per 20 s of 1080p60
 # on 16 laptop cores, Dec 15), so 30 fps filming stays the faster choice.
 PIPELINE_FPS = 30
 PIPELINE_FPS_MARGIN = 10      # 25-40 fps videos run as they are
 
 
-def to_pipeline_fps_args(src: str, dst: str, copy_every: int | None = None) -> list:
-    """copy_every: the video repeats a picture this often (frame_copies.py), so drop those instead."""
+def to_pipeline_fps_args(src: str, dst: str, video_filter: str) -> list:
     return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?",
-            "-vf", f"decimate=cycle={copy_every}" if copy_every else f"fps={PIPELINE_FPS}", "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
+            "-vf", video_filter, "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
             "-c:a", "copy", "-movflags", "+faststart", dst]
 
 
@@ -1137,21 +1136,23 @@ def to_pipeline_fps_remote(job_id: str):
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
     seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps else 0
     cap.release()
-    copy_every = None
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import frame_copies
     if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN:
-        if "/root/Code" not in sys.path:
-            sys.path.insert(0, "/root/Code")
-        import frame_copies
         copy_every = frame_copies.copy_spacing(path, seconds)
         if not copy_every:
             return fps
+        video_filter, new_fps = f"decimate=cycle={copy_every}", fps * (copy_every - 1) / copy_every
+    else:
+        times = frame_copies.picture_times(path)
+        video_filter, new_fps = frame_copies.even_thinning(frame_copies.frame_rate(times) or fps, PIPELINE_FPS, min(times, default=0.0))
     started, tmp = time.time(), f"{path}.30fps.mp4"
-    r = subprocess.run(to_pipeline_fps_args(path, tmp, copy_every), capture_output=True, text=True)
+    r = subprocess.run(to_pipeline_fps_args(path, tmp, video_filter), capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(tmp):
-        raise RuntimeError(f"couldn't convert the {fps:.0f} fps video to {PIPELINE_FPS} fps: {r.stderr.strip()[-300:]}")
+        raise RuntimeError(f"couldn't convert the {fps:.0f} fps video to {new_fps:.0f} fps: {r.stderr.strip()[-300:]}")
     os.replace(tmp, path)
     volume.commit()
-    new_fps = fps * (copy_every - 1) / copy_every if copy_every else PIPELINE_FPS
     print(f"[job {job_id}] {fps:.0f} fps video rewritten at {new_fps:.0f} fps in {time.time() - started:.0f} s")
     return new_fps
 

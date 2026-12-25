@@ -1,7 +1,7 @@
 """Run one exam match through the app's whole chain on this laptop, the way an upload goes through it.
 
-Steps (all into Training/exam_runs/<vid>/<tag>/): 60/50 fps videos are rewritten at 30 fps with the app's own
-ffmpeg settings, the court comes from the hand-checked fit in courts.json (an app user taps or confirms the
+Steps (all into Training/exam_runs/<vid>/<tag>/): 60/50 fps videos are rewritten at 30/25 fps the way the app
+does it, the court comes from the hand-checked fit in courts.json (an app user taps or confirms the
 court the same way), the ball and player models run on every frame (extract_raw_ball_detections.py), then
 offline_full_report.py runs linker -> points -> report. Score with Code/score_test_set.py once the answer key
 from point_labeler.py is done.
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Code"))
 sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
+import frame_copies  # noqa: E402
 from video_splits import POINT_EXAM, SCOREBOARD  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
@@ -60,7 +61,9 @@ def main():
     crop, panels = EDITED.get(a.vid, (None, []))
     scale = a.height and (a.height != h or a.vid in EDITED)
     if fps > PIPELINE_FPS + MARGIN or scale:
-        filters = [f"fps={min(PIPELINE_FPS, round(fps))}"] + ([f"crop={crop}"] if crop else [])
+        times = frame_copies.picture_times(src)
+        thin, new_fps = frame_copies.even_thinning(frame_copies.frame_rate(times) or fps, PIPELINE_FPS, min(times, default=0.0))
+        filters = [thin] + ([f"crop={crop}"] if crop else [])
         filters += [f"scale={'1920' if crop else '-2'}:{a.height}:flags=area"] if scale else []
         filters += [f"drawbox={x}:{y}:{bw}:{bh}:color=gray:t=fill" for x, y, bw, bh in panels]
         suffix = f"_{a.height}p" if scale else ""
@@ -69,7 +72,7 @@ def main():
             subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-map", "0:v:0",
                             "-map", "0:a?", "-vf", ",".join(filters), "-c:v", "libx264", "-preset", "superfast",
                             "-crf", "17", "-c:a", "copy", "-movflags", "+faststart", str(video)], check=True)
-        fps = min(fps, PIPELINE_FPS)
+        fps = new_fps
         if scale:
             w, h = 1920 if crop else round(w * a.height / h / 2) * 2, a.height
 

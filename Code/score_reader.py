@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 import config
+from point_rules import NOT_SEEN
 
 # How often a reading is right, counted on the tuning matches.
 SURE, UNSURE = 0.89, 0.62             # the winner, for calls that are not / are marked unsure
@@ -233,11 +234,14 @@ def correct(out):
         out.loc[(out.point == out.point[last]) & ~manual, "server"] = server
         if winner != out.winner[last]:            # so the last shot was misread: not a miss but a winner, or the other way round
             changed += 1
-            missed = out.reason[last] == "opponent_error"
+            other_way = {"opponent_error": "opponent_no_return", "opponent_no_return": "opponent_error"}
             out.loc[last, ["winner", "loser", "reason", "error_type"]] = [
-                winner, OTHER[winner], "opponent_no_return" if missed else "opponent_error", None]
-        out.loc[last, "serve_fault"] = bool(
-            out.reason[last] == "opponent_error" and out.n_hits[last] <= 1 and out.loser[last] == server)
+                winner, OTHER[winner], other_way.get(out.reason[last], out.reason[last]), None]
+        missed = bool(out.reason[last] == "opponent_error" and out.n_hits[last] <= 1 and out.loser[last] == server)
+        first_fault = (out.reason[out.point == out.point[last]] == "first_serve_fault").any()
+        if missed and not first_fault and not out.serve_fault[last]:       # no double fault: the rally was not seen
+            out.loc[last, "reason"], missed = NOT_SEEN, False
+        out.loc[last, "serve_fault"] = missed
         out.loc[last, "chance"] = round(max(f["near_won"], 1 - f["near_won"]), 3)
         out.loc[last, "unsure"] = out.chance[last] < CLEAR
     if "swapped" not in out and np.mean([f["loose"] for f in found]) < 0.5:

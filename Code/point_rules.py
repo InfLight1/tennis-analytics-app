@@ -19,6 +19,7 @@ SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the sam
 SEEN_LITTLE = 0.4           # the ball is in fewer of the frames after the last hit than this: the ending is a guess
 SPOT_KNOWN_CM = 400.0       # a landing spot this uncertain (one sigma) cannot say in or out
 SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
+NOT_SEEN = "not_seen"       # reason: a point was played, but only its serve was seen
 
 
 def _behind_baseline(hit):
@@ -94,6 +95,13 @@ def _ending_not_seen(events, rally_id):
         pd.notna(last.in_bounds) and not last.in_bounds)
 
 
+def _two_faults(events, out, rows):
+    """Is a missed serve at the end of a point a double fault? Only if the first fault was seen too, or if it went into the
+    net. Without either, the server won half of these points: the rest of the rally was not seen."""
+    return (out.reason[rows[:-1]] == "first_serve_fault").any() or \
+        (events[events.rally_id == out.rally_id[rows[-1]]].sort_values("frame").event_type.iloc[-1] == "net")
+
+
 def decide(events, out, fps=config.TRACKER_FRAME_RATE):
     """Outcome rows with one award per point. Earlier pieces lose their winner: 'first_serve_fault' or 'continued'.
     unsure: calls worth a look by the players."""
@@ -121,4 +129,6 @@ def decide(events, out, fps=config.TRACKER_FRAME_RATE):
         if p["fo"]:
             out.loc[last, "server"] = server
         out.loc[last, "unsure"] = out.winner[last] in OTHER and _ending_not_seen(events, r.rally_id)
+        if out.serve_fault[last] and not _two_faults(events, out, rows):
+            out.loc[last, ["reason", "error_type", "serve_fault", "unsure"]] = [NOT_SEEN, None, False, True]
     return out

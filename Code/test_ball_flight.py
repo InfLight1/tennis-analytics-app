@@ -214,6 +214,22 @@ class BallFlight(unittest.TestCase):
         f, p = ball_flight.ball_arrays(balls)
         return ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan))
 
+    def test_a_flight_in_an_unevenly_timed_video_fits_when_the_times_are_known(self):
+        """60 pictures a second saved as 25: each picture is up to 0.4 of a picture early or late."""
+        cam = phone()
+        late = np.array([0.0, 0.4, -0.2, 0.2, -0.4])[np.arange(400) % 5]
+        path = flight((30, 560, 90), (2000, 300, 3.3), 45)
+        k = np.arange(1, 44)
+        path = np.stack([np.interp(k + late[100 + k], np.arange(45), path[:, c]) for c in range(3)], 1)
+        balls = boxes(cam, path, 101)
+        f, p = ball_flight.ball_arrays(balls)
+        fits = []
+        for known in (late, None):
+            fl = ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan), late=known)
+            fits.append(fl.solve(*(np.array([v]) for v in (100, 145, ball_flight.HN, ball_flight.BF)))["frame_gain"].sum())
+        self.assertGreater(fits[0], 41)                                   # of 43 balls
+        self.assertLess(fits[1], fits[0] - 8)
+
     def test_a_lob_that_leaves_the_picture_is_read_where_it_lands(self):
         """A far player's lob is out of sight for most of its flight; only its landing is seen."""
         cam = phone()
@@ -278,7 +294,8 @@ class BallFlight(unittest.TestCase):
         balls, people, _ = scene(cam)
         balls = pd.concat([balls.assign(frame=balls.frame + k) for k in (0, 190, 600)], ignore_index=True)
         people = pd.concat([people.assign(frame=people.frame + k) for k in range(0, 1000, int(people.frame.max()) + 1)])
-        times = ball_flight.candidate_times(*ball_flight.ball_arrays(balls[balls.frame < 600]))
+        f, px = ball_flight.ball_arrays(balls[balls.frame < 600])
+        times = ball_flight.candidate_times(f, px, f.astype(float))
         self.assertGreater(len(ball_flight.time_pairs(times, FPS)[0]), ball_flight.BATCH)
         alone, shared = (point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, workers=w) for w in (1, 2))
         pd.testing.assert_frame_equal(alone, shared)

@@ -1,0 +1,61 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+import frame_copies
+
+
+def kept(rate, box="mkv", video_filter=None, times=None, extra=()):
+    """Which pictures of a numbered video (brightness = number mod 60) are left after thinning to 30 fps, and when the new
+    video starts, the old one's start taken off. times: ffmpeg expression for the picture times."""
+    with tempfile.TemporaryDirectory() as d:
+        src, new = Path(d) / f"in.{box}", Path(d) / "out.mkv"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color=black:s=32x32:r={rate}:d=6,format=gray,geq=lum='4*mod(N,60)'"
+                        + (f",setpts={times}" if times else ""), "-fps_mode", "passthrough", "-c:v", "ffv1", *extra, str(src)], check=True)
+        was = frame_copies.picture_times(src)
+        film = frame_copies.frame_rate(was)
+        video_filter = video_filter or frame_copies.even_thinning(film, 30, min(was))[0]
+        subprocess.run(["ffmpeg", "-v", "error", "-copyts", "-i", str(src), "-vf", video_filter, "-c:v", "ffv1", str(new)], check=True)
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(new), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                             capture_output=True, check=True).stdout
+        moved = min(frame_copies.picture_times(new)) - min(was)
+    return film, np.diff(np.frombuffer(raw, np.uint8).reshape(-1, 32 * 32)[:, 0].astype(int) // 4) % 60, moved
+
+
+class KeepEvenlySpacedPictures(unittest.TestCase):
+    def test_60_fps_keeps_every_second_picture(self):
+        for rate in ("60", "60000/1001"):
+            film, steps, _ = kept(rate)                         # mkv rounds picture times to the millisecond
+            self.assertEqual(str(film), rate)
+            self.assertGreater(len(steps), 170)
+            self.assertEqual(set(steps), {2}, rate)
+
+    def test_the_plain_filter_does_not(self):
+        self.assertEqual(set(kept("60", video_filter="fps=30")[1]), {1, 2, 3})
+
+    def test_a_video_that_starts_late(self):
+        """Phones save the first picture a little after the sound. It must not land on the edge again, nor move the sound."""
+        for late in (0.0083, 0.0085, 0.4):
+            film, steps, moved = kept("60000/1001", "mov", times=f"PTS+{late}/TB", extra=("-video_track_timescale", "600"))
+            self.assertEqual((str(film), set(steps)), ("60000/1001", {2}), late)
+            self.assertLess(abs(moved), 0.026)
+
+    def test_a_phone_that_goes_from_30_to_60_pictures_a_second(self):
+        steps = kept("60", times="'round(if(lt(N,60),2*N,N+60)/60/TB)'")[1]
+        self.assertEqual((set(steps[:55]), set(steps[65:])), ({1}, {2}))
+
+    def test_other_rates(self):
+        self.assertEqual(set(kept("120")[1]), {4})
+        self.assertEqual(set(kept("50")[1]), {2})        # 25 fps, evenly: better than 30 with jumps
+
+    def test_rate_with_dropped_pictures(self):
+        t = np.delete(np.arange(600) / 60, [50, 51, 200, 333])
+        self.assertEqual(frame_copies.frame_rate(np.floor(t * 1000) / 1000), 60)
+        self.assertIsNone(frame_copies.frame_rate([0, 1]))
+
+
+if __name__ == "__main__":
+    unittest.main()

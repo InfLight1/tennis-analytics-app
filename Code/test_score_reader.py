@@ -64,6 +64,17 @@ class Score(unittest.TestCase):
         self.assertEqual(fixed.reason[3], "opponent_no_return")
         self.assertFalse(fixed.serve_fault[3])
 
+    def test_an_unreturned_serve_the_score_gives_to_the_receiver_is_no_double_fault(self):
+        points = match()
+        k = next(i for i, p in enumerate(points[1:], 1) if p["near_serves"] != points[i - 1]["near_serves"]
+                 and points[i - 1]["near_won"] != points[i - 1]["near_serves"]) - 1        # a game won by the receiver
+        points[k]["near_won"] = not points[k]["near_won"]
+        out = seen(points)
+        out.loc[k, ["reason", "n_hits", "unsure"]] = ["opponent_no_return", 1, True]
+        fixed = score_reader.correct(out)
+        self.assertNotEqual(fixed.winner[k], fixed.server[k])
+        self.assertEqual((fixed.reason[k], bool(fixed.serve_fault[k])), ("not_seen", False))
+
     def test_a_call_made_by_the_players_stays(self):
         points = match()
         points[3]["near_won"] = not points[3]["near_won"]

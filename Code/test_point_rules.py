@@ -40,6 +40,14 @@ class PointRules(unittest.TestCase):
         self.assertEqual(out.winner.tolist(), [None, "far", "near"])
         self.assertTrue(out.serve_fault[1])
 
+    def test_a_lone_missed_serve_is_not_called_a_double_fault(self):
+        long = decide(rally(1, 100, [SERVE, SERVE_LONG], 0), rally(2, 1300, [SERVE_AD, SERVE_IN], 1, deuce=False))
+        self.assertEqual((long.reason[0], long.winner[0], bool(long.serve_fault[0]), bool(long.unsure[0])),
+                         ("not_seen", "far", False, True))
+        net = decide(rally(1, 100, [SERVE, ("net", "", 1188.0, None, None)], 0),
+                     rally(2, 1300, [SERVE_AD, SERVE_IN], 1, deuce=False))
+        self.assertEqual((net.reason[0], net.winner[0], bool(net.serve_fault[0])), ("opponent_error", "far", True))
+
     def test_new_side_is_a_new_point(self):
         out = decide(rally(1, 100, [SERVE, SERVE_IN], 0), rally(2, 500, [SERVE_AD, SERVE_IN], 1, deuce=False))
         self.assertEqual(out.winner.tolist(), ["near", "near"])

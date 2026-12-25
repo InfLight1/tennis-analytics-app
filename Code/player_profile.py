@@ -34,6 +34,7 @@ import config
 import rally_outcomes
 import score_reader
 import scoring
+from point_rules import NOT_SEEN
 
 COURT_W = config.TABLE_W
 NET_X = config.NET_POSITION_OFFSET
@@ -213,7 +214,8 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
 
     def bucket(n):
         return "short" if n <= SHORT_MAX else "long" if n >= LONG_MIN else "medium"
-    points["bucket"] = points["shots"].map(bucket)
+    points["unseen"] = points["reason"] == NOT_SEEN              # nobody knows how long these were, or how they ended
+    points["bucket"] = points["shots"].map(bucket).where(~points["unseen"])
     # The same attempt order drives serve success and point results.
     SA = rally_outcomes.serve_attempts(outcomes, fps=fps or config.TRACKER_FRAME_RATE)
     points["double_fault"] = points["serve_fault"] & (points["loser"] == points["server"])
@@ -222,7 +224,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         (points.manual == "") & (points["reason"] == "opponent_no_return") & (points["shots"] == 1)
         & (points["winner"] == points["server"]))
     points["missed_return"] = ((points["loser"] == points["receiver"]) & (points["shots"] <= RETURN_SHOTS)
-                               & ~points.rally_id.isin(mid_point))
+                               & ~points.rally_id.isin(mid_point) & ~points["unseen"])
 
     # Every detected serve (not just decided points), in player terms.
     SA["player"] = [side_maps.get(int(r), {}).get(sv) for r, sv in zip(SA["rally_id"], SA["server"])]
@@ -258,10 +260,12 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "points_won_pct": _pct(len(won), len(won) + len(lost)),
             "won_by": {"winners": int(len(winners)), "aces": int(won["ace"].sum()),
                        "opponent_errors": int(len(opp_errors)),
-                       "opponent_double_faults": int(won["double_fault"].sum())},
+                       "opponent_double_faults": int(won["double_fault"].sum()),
+                       "unseen": int(won["unseen"].sum())},
             "lost_by": {"own_errors": {k: int(v) for k, v in err_by_type.items()},
                         "double_faults": int(lost["double_fault"].sum()),
                         "missed_returns": int(len(missed_returns)),
+                        "unseen": int(lost["unseen"].sum()),
                         "opponent_winners": int(len(beaten)),       # all of them; beaten_by: the ones with a known cause
                         "beaten_by": {k: int(len(v)) for k, v in beaten_by.items()} if "beaten_by" in outcomes else None},
             "serve": {
@@ -292,7 +296,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "return": {"return_points": int(len(returned)),
                        "return_points_won_pct": _pct((returned["winner"] == p).sum(), len(returned))},
             # shots per decided point (serve included); the same match for both players
-            "avg_rally_shots": round(float(points["shots"].mean()), 1) if len(points) else None,
+            "avg_rally_shots": None if points["unseen"].all() else round(float(points["shots"][~points["unseen"]].mean()), 1),
             "short_point_max_shots": SHORT_MAX,
             "rally_length": {b: {"played": int((points["bucket"] == b).sum()),
                                  "won": int(((points["bucket"] == b) & (points["winner"] == p)).sum())}
@@ -411,6 +415,8 @@ def _ending(row):
         return None
     if row.serve_fault:
         return "double_fault"
+    if row.reason == NOT_SEEN:
+        return NOT_SEEN
     if row.reason == "opponent_no_return":
         return "ace" if row.ace else "winner"
     return row.error_type if row.error_type in ("net", "long", "wide") else "out"

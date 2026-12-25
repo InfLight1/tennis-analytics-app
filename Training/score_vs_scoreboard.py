@@ -42,17 +42,14 @@ def _flips(a, b):
 
 def sides(truth, near0):
     """near row for each point, from the changeover rule."""
-    near, out, tb = near0, [], 0
+    near, out = near0, []
     for r in truth.itertuples():
         out.append(near)
         a, b = ast.literal_eval(r.score_before), ast.literal_eval(r.score_after)
         if a[0] != b[0] or a[2] != b[2]:                                             # a game ended
             near ^= _flips(a, b) % 2
-            tb = 0
         elif a[0][-1] == a[2][-1] == "6" or {a[1], a[3]} - {"0", "15", "30", "40", "A"}:   # tiebreak point
-            tb += 1
-            if tb % 6 == 0:
-                near = 1 - near
+            near ^= ((int(b[1]) + int(b[3])) // 6 - (int(a[1]) + int(a[3])) // 6) % 2
     return out
 
 

@@ -32,10 +32,13 @@ def _rate(pattern, points_played):
 
 
 def _could_tell(player, wid):
-    """Older reports did not know why a shot was not returned, or which lost points were missed returns."""
+    """Older reports did not know why a shot was not returned, or which lost points were missed returns, and called a lone
+    missed serve a double fault."""
     lost = player.get("stats", {}).get("lost_by", {})
     if wid == "missed_returns":
         return "missed_returns" in lost
+    if wid == "double_faults":
+        return "unseen" in lost
     if wid in ("opponent_at_net", "out_of_position", "opponent_winners"):
         return bool(lost.get("beaten_by"))
     return True
