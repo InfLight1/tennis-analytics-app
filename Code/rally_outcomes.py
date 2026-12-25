@@ -332,7 +332,7 @@ def as_seen(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
     if DROP_BETWEEN_POINT_FEEDS and len(out):
         out = drop_between_point_feeds(out)
     if "formation" in events_df and len(out):
-        out = score_reader.add_readings(events_df, point_rules.decide(events_df, out, fps), end_swaps)
+        out = score_reader.add_readings(events_df, point_rules.decide(events_df, out, fps), end_swaps, fps)
     return out
 
 

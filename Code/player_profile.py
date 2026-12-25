@@ -160,7 +160,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
-        fields += [c for c in ("point", "unsure", "deuce", "swapped", "beaten_by") if c in seen]
+        fields += [c for c in ("point", "unsure", "deuce", "swapped", "rest", "doubt", "beaten_by") if c in seen]
         attempts = seen[fields].astype(object).where(seen[fields].notna(), None)
         result["_review_basis"] = {
             "fps": float(fps), "attempts": attempts.to_dict("records"),
@@ -197,6 +197,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "manual": getattr(o, "manual", ""),
             "unsure": bool(getattr(o, "unsure", False)),
             "chance": getattr(o, "chance", None),
+            "practice": bool(getattr(o, "practice", False)),
             "start_frame": int(rally_start.get(rid, 0)),
             "end_frame": int(rally_end.get(rid, 0)),
         })
@@ -368,6 +369,11 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
             "Where a player stands is only measured while they're at the end closest to the camera.",
         ],
     }
+    practice = R[R.practice]
+    if len(practice) and fps:
+        until = int(practice.end_frame.max() / fps)
+        coverage["notes"].append(f"The first {until // 60}:{until % 60:02d} look like practice and are not counted. "
+                                 "If that is wrong, set the points under left-out clips.")
     if after_match:
         coverage["notes"].append(f"Excluded {len(after_match)} sequences after the match ended.")
     match = {
@@ -381,12 +387,13 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         out["points"] = _points_timeline(per_point, side_maps, rally_start, rally_end, fps)
         groups = {"uncalled": unresolved, "uncertain_serve": unconfirmed,
                   "unsure": points[points.unsure], "first_fault": first_faults, "called": points[~points.unsure],
-                  "reviewed": reviewed}
+                  "left_out": R[R.reason == "between_points"], "reviewed": reviewed}
         out["review"] = {}
         for group, rows in groups.items():
             if group != "reviewed":
                 rows = rows[rows.manual == ""]
-            rows = rows.sort_values("chance" if group == "unsure" else "start_frame")       # the shakiest call first
+            # The shakiest call first; practice after the play that was left out during the match.
+            rows = rows.sort_values("chance") if group == "unsure" else rows.sort_values(["practice", "start_frame"])
             clips = _review_clips(rows, fps)
             for clip, row in zip(clips, rows.itertuples()):
                 clip.update(server=row.server if row.server in PLAYERS else None,
@@ -394,6 +401,8 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
                             ending=_ending(row))
                 if row.rally_id in after_match:
                     clip["after_match"] = True
+                if row.practice and not row.manual:
+                    clip["practice"] = True
             out["review"][group] = clips
     return out
 
@@ -411,6 +420,8 @@ def _ending(row):
         return row.manual
     if row.reason == "first_serve_fault":
         return "first_fault"
+    if row.reason == "between_points":
+        return "no_point"
     if row.winner not in PLAYERS:
         return None
     if row.serve_fault:

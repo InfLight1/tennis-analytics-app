@@ -163,6 +163,14 @@ class BallFlight(unittest.TestCase):
         self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
         self.assertLessEqual(abs(ev.frame.iloc[0] - times[0]), 3)
 
+    def test_bouncing_the_ball_before_the_serve_is_no_serve(self):
+        def rally(side, x):
+            return [dict(event_type="hit", player_side=side, table_x=0.0), dict(event_type="bounce", player_side="", table_x=x)]
+        self.assertTrue(ball_flight._bounced_before_serving(rally("near", 170.0)))
+        self.assertTrue(ball_flight._bounced_before_serving(rally("far", 2200.0)))
+        self.assertFalse(ball_flight._bounced_before_serving(rally("near", 1100.0)))       # died at the net
+        self.assertFalse(ball_flight._bounced_before_serving(rally("near", 1700.0)))
+
     def test_a_ball_that_flies_back_over_the_player_was_hit_by_the_other_side(self):
         """The far partner reaches over and knocks the ball back from the net, right where the near partner stands."""
         cam = phone()

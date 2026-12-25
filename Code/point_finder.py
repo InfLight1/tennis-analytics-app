@@ -12,7 +12,9 @@ import camera_steady
 import config
 import court_camera
 import hit_sounds
+import point_rules
 import serve_formation
+import video_cuts
 
 WIDTH = 3840                 # pixel settings are for 4K; smaller videos are scaled up to it
 MIN_COVERAGE = 0.6           # share of the court lines and net the camera must explain
@@ -43,9 +45,11 @@ def _scaled(df, cols, s):
     return df
 
 
-def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1, doubles=False, sound=None):
+def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1, doubles=False, sound=None,
+                only_cuts=None):
     """balls: every ball box; players: every player box (both in the marked view, `width` pixels wide).
-    camera: from fit_camera. sound: hit_sounds.Sound of the video. -> rally_events_resolved rows."""
+    camera: from fit_camera. sound: hit_sounds.Sound of the video. only_cuts: a list of frames ->
+    those where the video was really cut. -> rally_events_resolved rows."""
     s = WIDTH / width
     balls, players = _scaled(balls, BALL_XY, s), _scaled(players, ["x1", "y1", "x2", "y2"], s)
     balls = balls[ball_flight.over_our_court(camera, balls[["pixel_x", "pixel_y"]].to_numpy(float),
@@ -61,16 +65,19 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
         team = ball_flight.team_positions(players, camera)
         back = ball_flight.deepest(team, total)
         tr = {"near": back[:, 0], "far": back[:, 1], "partner": ball_flight.partners(team, total)}
-        cuts = []                    # partners swap places, which looks like a cut
     else:
         tr = serve_formation.tracks(players, np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0]))
-        cuts = serve_formation.cuts(tr)
     lineups = serve_formation.formations(tr, fps)
     setups = [(f["start"], f["end"], f["side"]) for f in lineups]
     events = ball_flight.find_events(linked, players, camera, fps, balls, setups, workers, team, sound)
     if not len(events):
         return None
-    return add_formations(events, lineups, cuts)
+    suspects = _between_pieces(events, serve_formation.cuts(tr), fps)
+    if only_cuts:
+        suspects = only_cuts(suspects)
+    elif doubles:
+        suspects = []                # partners swap places, which looks like a cut
+    return add_formations(events, lineups, suspects)
 
 
 def _picture(video, seconds):
@@ -97,7 +104,15 @@ def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, wo
     print(f"camera explains {camera.coverage:.0%} of the court lines and net: {camera.describe()}")
     if camera.coverage < MIN_COVERAGE:
         return None
-    return find_events(balls, players, image_to_court, width, camera, fps, workers, doubles, hit_sounds.Sound(video))
+    return find_events(balls, players, image_to_court, width, camera, fps, workers, doubles, hit_sounds.Sound(video),
+                       lambda frames: video_cuts.real_cuts(video, frames, workers))
+
+
+def _between_pieces(events, frames, fps):
+    """Those between two pieces of play close enough together to be one point."""
+    pieces = events.groupby("rally_id").frame.agg(["min", "max"]).sort_values("min").to_numpy()
+    gaps = [(a[1] - CUT_SLACK, b[0] + CUT_SLACK) for a, b in zip(pieces, pieces[1:]) if b[0] - a[1] <= point_rules.SECOND_SERVE_S * fps]
+    return [f for f in frames if any(a < f <= b for a, b in gaps)]
 
 
 def add_formations(events, lineups, cuts):

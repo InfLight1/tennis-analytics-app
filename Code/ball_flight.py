@@ -59,6 +59,7 @@ P = dict(                # every tunable number
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
     slow_serve=1300.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
+    short_serve=250.0,   # cm: a ball that comes down this far before the net, on the server's side, was bounced before the serve
     c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
     reach=0.8, no_reach=1.5, c_reach=12.0,     # how far from a player's box in the picture (in body heights) the ball can be hit
     sound_w=2.0, sound_max=5.0,          # what the sound (hit_sounds) adds to a hit or bounce, per unit of log odds, up to this many
@@ -1093,9 +1094,17 @@ def _lost_landing(fl, seg, next_frame):
                  in_bounds=True if inside is True else np.nan)]                  # play went on, so nobody called it out
 
 
+def _bounced_before_serving(ev):
+    """Nothing but a ball that leaves the server's hand and comes down far short of the net: no serve does that."""
+    if [e["event_type"] for e in ev] != ["hit", "bounce"]:
+        return False
+    x = ev[1]["table_x"]
+    return (NET_X - x if ev[0]["player_side"] == "near" else x - NET_X) > P["short_serve"]
+
+
 def to_rows(rallies, fl):
-    rows = []
-    for rid, segs in enumerate(rallies, 1):
+    rows, rid = [], 0
+    for upcoming, segs in enumerate(rallies, 1):
         ev = []
         nodes, lost = [(segs[0]["fa"], segs[0]["ta"], None, segs[0])], []
         for k, s in enumerate(segs):
@@ -1123,7 +1132,7 @@ def to_rows(rallies, fl):
                 row.update(event_type="net", table_x=NET_X, table_y=np.nan)
             ev.append(row)
         ev = sorted(ev + lost, key=lambda e: e["frame"])
-        nxt = rallies[rid][0]["fa"] if rid < len(rallies) else int(fl.f[-1]) + 100
+        nxt = rallies[upcoming][0]["fa"] if upcoming < len(rallies) else int(fl.f[-1]) + 100
         if len(ev) > 1 and ev[-1]["event_type"] == "net" and ev[-2]["event_type"] == "hit":
             if seen_landing(fl, ev[-2]["frame"], ev[-2]["player_side"], nxt):
                 ev.pop()                                     # it came down on the other side, so no net
@@ -1142,6 +1151,9 @@ def to_rows(rallies, fl):
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,
                                pos_source="fitted", pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
                                in_bounds=_in_bounds(np.array([x, y]), sg, fl.alley) if kind == "bounce" else np.nan))
+        if _bounced_before_serving(ev):
+            continue
+        rid += 1
         hits = [e["frame"] for e in ev if e["event_type"] == "hit"]
         after = fl.f[fl.linked] - (hits[-1] if hits else 0)
         seen = ((after > 0) & (after <= 1.5 * fl.fps)).sum() / (1.5 * fl.fps) if hits else np.nan   # share of frames

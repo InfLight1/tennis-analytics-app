@@ -774,7 +774,8 @@ const REVIEW_GROUPS = {
   uncertain_serve: ["Uncertain serve", "uncertain serve"],
   reviewed: ["Reviewed call", "reviewed clip"],
   called: ["Point winner", "called point"],
-  first_fault: ["First serve fault", "first fault"]
+  first_fault: ["First serve fault", "first fault"],
+  left_out: ["Not counted", "left-out clip"]
 };
 const ENDINGS = {net:"Net error", wide:"Wide", long:"Long", out:"Out", winner:"Winner in rally",
   ace:"Unreturned serve", first_fault:"First serve fault", double_fault:"Double fault", not_seen:"Ending not seen", no_point:"Not a point"};
@@ -804,6 +805,7 @@ function reviewButtons() {
 }
 function describeCall(row) {
   if (row.after_match) return "After match end · excluded";
+  if (row.practice) return "Practice · not counted";
   const result = ENDINGS[row.ending] || "Unconfirmed";
   const winner = DATA.players[row.winner]?.name;
   return winner ? `${winner} won · ${result}` : result;
@@ -1263,7 +1265,7 @@ async function watchUrl() {
 }
 function watchTitle() {
   const clips = clipsOf(W.pat), n = clips.length;
-  const kind = ["uncertain_serve","first_fault"].includes(W.pat.id) ? "Serve" : W.pat.id === "reviewed" ? "Clip" : "Point";
+  const kind = ["uncertain_serve","first_fault"].includes(W.pat.id) ? "Serve" : ["reviewed","left_out"].includes(W.pat.id) ? "Clip" : "Point";
   $("wPrev").setAttribute("aria-label", "Previous " + kind.toLowerCase());
   $("wNext").setAttribute("aria-label", "Next " + kind.toLowerCase());
   $("wReplay").setAttribute("aria-label", "Replay this " + kind.toLowerCase());

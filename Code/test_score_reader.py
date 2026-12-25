@@ -36,9 +36,10 @@ def seen(points, ends=True):
     ev, out = [], []
     for k, p in enumerate(points):
         side, won = ("near" if p[x] else "far" for x in ("near_serves", "near_won"))
-        ev.append(dict(rally_id=k, frame=k * 300, event_type="hit", player_side=side,
+        ev.append(dict(rally_id=k, frame=k * 300, event_type="hit", player_side=side, formation=k, cut_before=False,
+                       formation_deuce=p["deuce"],
                        table_y=600 if p["deuce"] == p["near_serves"] else 200))
-        out.append(dict(rally_id=k, point=k, start_frame=k * 300, server=side, winner=won, loser=score_reader.OTHER[won],
+        out.append(dict(rally_id=k, point=k, start_frame=k * 300, end_frame=k * 300 + 60, server=side, winner=won, loser=score_reader.OTHER[won],
                         reason="opponent_error", error_type="net" if k % 2 else None, serve_fault=won != side, n_hits=1 if won != side else 4,
                         unsure=False))
     swaps = {k: p["swapped"] for k, p in enumerate(points)} if ends else None
@@ -100,6 +101,59 @@ class Score(unittest.TestCase):
                     for _ in range(60)])
         self.assertGreaterEqual((score_reader.correct(out).winner == out.winner).mean(), 0.95)
 
+    def test_practice_serves_before_a_match_are_no_points(self):
+        """Seven from one spot, then seven from another, as the players warm up."""
+        spots = [(True, True)] * 7 + [(False, False)] * 7
+        warm_up = [dict(near_serves=n, deuce=d, near_won=k % 3 == 0, swapped=False) for k, (n, d) in enumerate(spots)]
+        points = match()
+        fixed = score_reader.correct(seen(warm_up + points))
+        self.assertEqual(set(fixed.reason[:14]), {"between_points"})
+        self.assertTrue(fixed.winner[:14].isna().all())
+        self.assertEqual((fixed.winner[14:] == "near").tolist(), [p["near_won"] for p in points])
+        self.assertEqual(fixed.server_points.iloc[14], 0)
+        self.assertEqual(fixed.practice.sum(), 14)
+
+    def test_play_that_was_left_out_can_be_brought_back(self):
+        warm_up = [dict(near_serves=True, deuce=True, near_won=True, swapped=False)] * 7
+        out = seen(warm_up + match()).assign(manual="")
+        out.loc[2, "manual"] = "winner"
+        fixed = score_reader.correct(out)
+        self.assertEqual(fixed.winner[2], "near")
+        self.assertEqual(fixed.practice.sum(), 6)
+
+    def test_a_report_saved_before_play_was_left_out_keeps_every_point(self):
+        warm_up = [dict(near_serves=True, deuce=True, near_won=True, swapped=False)] * 7
+        fixed = score_reader.correct(seen(warm_up + match()).drop(columns=["rest", "doubt"]))
+        self.assertTrue(fixed.winner.notna().all())
+
+    def test_no_telling_how_long_the_players_rested(self):
+        """A highlights video, and a saved report: the times are None."""
+        out = seen(match())
+        fixed = score_reader.correct(out.assign(rest=pd.Series([None] * len(out), dtype=object)))
+        self.assertEqual(fixed.winner.tolist(), out.winner.tolist())
+
+    def test_a_ball_hit_to_the_server_between_points_is_no_point(self):
+        """One hit by the player who is not serving, soon after a point, and nobody lined up."""
+        points = match()
+        stray = dict(points[9], near_serves=not points[9]["near_serves"])
+        out = seen(points[:9] + [stray] + points[9:])
+        out.loc[9, "doubt"] = score_reader.DOUBT_LONE_HIT
+        fixed = score_reader.correct(out)
+        self.assertEqual(fixed.reason[9], "between_points")
+        self.assertEqual((fixed.reason == "between_points").sum(), 1)
+        self.assertEqual((fixed.winner.drop(9) == "near").tolist(), [p["near_won"] for p in points])
+
+    def test_a_serve_played_on_although_it_was_out(self):
+        """The same player lines up on the same side again: the first serve was a fault, however long they played on."""
+        ev = pd.DataFrame([dict(rally_id=r, frame=f, event_type=e, player_side=s, table_x=x, table_y=y, formation=r, cut_before=False,
+                                formation_deuce=True)
+                           for r, at in ((0, 0), (1, 450)) for f, e, s, x, y in
+                           ((at, "hit", "near", 0.0, 550.0), (at + 20, "bounce", "", 1900.0 if r == 0 else 1600.0, 200.0),
+                            (at + 40, "hit", "far", 2300.0, 200.0), (at + 200, "bounce", "", 500.0, 200.0))])
+        out = pd.DataFrame(dict(rally_id=[0, 1], point=[0, 1], n_hits=2, server="near", start_frame=[0, 450], end_frame=[200, 650]))
+        self.assertEqual(score_reader.add_readings(ev, out).doubt.tolist(), [score_reader.DOUBT_FAULT, score_reader.EXTRA])
+        self.assertFalse(score_reader.serve_out(ev, 1))
+
     def test_a_tiebreak_keeps_its_own_order_of_serves(self):
         points = match_with_a_tiebreak()
         fixed = score_reader.correct(seen(points))
@@ -109,9 +163,10 @@ class Score(unittest.TestCase):
 
     def test_side_of_the_serve_without_a_line_up(self):
         """No serve formation was seen, so the side comes from where the serve was hit, or from a later piece's line-up."""
-        ev = pd.DataFrame([dict(rally_id=k, frame=k * 300, event_type="hit", player_side="near", table_y=600, formation=f,
+        ev = pd.DataFrame([dict(rally_id=k, frame=k * 300, event_type="hit", player_side="near", table_y=600, formation=f, cut_before=False,
                                 formation_deuce=False) for k, f in enumerate([-1, -1, 4])])
-        out = pd.DataFrame(dict(rally_id=[0, 1, 2], point=[0, 1, 1]))
+        out = pd.DataFrame(dict(rally_id=[0, 1, 2], point=[0, 1, 1], n_hits=4, server="near", start_frame=[0, 300, 600],
+                                end_frame=[90, 390, 690]))
         self.assertEqual(score_reader.add_readings(ev, out).deuce.tolist(), [True, False, False])
 
     def test_a_few_points_say_nothing(self):

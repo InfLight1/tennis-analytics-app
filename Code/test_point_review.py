@@ -99,6 +99,17 @@ class Scoring(unittest.TestCase):
         self.assertEqual(json.dumps(base), original)
         self.assertNotIn("_review_basis", view)
 
+    def test_a_clip_the_app_left_out_can_be_made_a_point(self):
+        base = sample()
+        for attempt in base["_review_basis"]["attempts"]:
+            if attempt["rally_id"] == 3:
+                attempt.update(reason="between_points", winner=None, loser=None)
+        view = review.project(base, review.change(base, {}, 2, choice()))
+        self.assertEqual([(c["rally_id"], c["ending"]) for c in view["review"]["left_out"]], [(3, "no_point")])
+        both = review.project(base, review.change(view, {"2": choice()}, 3, choice("winner", P2, P2)))
+        self.assertEqual(both["match"]["points_scored"], view["match"]["points_scored"] + 1)
+        self.assertFalse(both["review"]["left_out"])
+
     def test_patterns_clip_and_side_after_changeover(self):
         base = sample()
         edits = review.change(base, {}, 3, choice("wide", P2, P1))

@@ -48,6 +48,19 @@ class PointRules(unittest.TestCase):
                      rally(2, 1300, [SERVE_AD, SERVE_IN], 1, deuce=False))
         self.assertEqual((net.reason[0], net.winner[0], bool(net.serve_fault[0])), ("opponent_error", "far", True))
 
+    def test_a_ball_knocked_back_after_the_point_changes_nothing(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 0),
+                     rally(2, 280, [("hit", "near", 50.0, 300.0, None), ("bounce", "", 1500.0, 300.0, True)]))
+        self.assertEqual(out.winner.tolist(), ["near", None])
+        self.assertEqual(out.reason[1], "between_points")
+
+    def test_nobody_serves_for_the_next_point_right_after_a_rally(self):
+        """The players happened to stand as if to serve in the middle of a rally the tracker lost for a moment."""
+        out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
+                     rally(2, 280, [SERVE_AD, SERVE_IN, RETURN, RETURN_OUT], 1, deuce=False))
+        self.assertEqual(out.point.tolist(), [0, 0])
+        self.assertEqual(out.winner.tolist(), [None, "near"])
+
     def test_new_side_is_a_new_point(self):
         out = decide(rally(1, 100, [SERVE, SERVE_IN], 0), rally(2, 500, [SERVE_AD, SERVE_IN], 1, deuce=False))
         self.assertEqual(out.winner.tolist(), ["near", "near"])

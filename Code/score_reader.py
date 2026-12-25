@@ -6,23 +6,32 @@ reads each of those a little wrongly now and then, but one wrong reading rarely 
 possible course of the match and weighs it against all readings together (a hidden Markov model over the scoreboard).
 
 A point the app missed and a rally that was no point both cost something but are allowed. A tiebreak has its own order of
-serves and ends, but anybody can win its points, so their winners stay as they were read. Stretches without games (warm-up,
-drills) are left alone.
+serves and ends, but anybody can win its points, so their winners stay as they were read. Before a match players practise
+serves, again and again from one spot, and hit up: those are no points. A video without any games is left alone.
 """
 import numpy as np
 import pandas as pd
 
 import config
-from point_rules import NOT_SEEN
+from point_rules import NOT_SEEN, SECOND_SERVE_S
+
+SERVICE_BOX, SINGLES_LINE, CLEARLY_OUT = 640.0, 0.0, 15.0           # cm; the court map is the singles court
 
 # How often a reading is right, counted on the tuning matches.
 SURE, UNSURE = 0.89, 0.62             # the winner, for calls that are not / are marked unsure
 PLAYERS_CALL = 0.99                   # the winner, set by the players in the report
 SERVER, DEUCE, ENDS = 0.95, 0.90, 0.98
 MISSED, EXTRA = 0.04, 0.03            # points the app never saw; rallies that were not a point
+MISSED_SOON, MISSED_LATE = 0.002, 0.15          # the first, by the time since the last point
+SOON_S, LATE_S = 15.0, 45.0
+NO_REST = 8.0                         # s: play this soon after a point is often a ball knocked back
+DOUBT_NO_REST, DOUBT_LONE_HIT, DOUBT_NO_LINE_UP = 0.3, 0.4, 0.1        # how often such a piece is no point, instead of EXTRA:
+                                      # soon after the last one; one hit, or more, and nobody lined up to serve
+DOUBT_FAULT, DOUBT_LET = 0.5, 0.2     # soon the same player lines up on the same side again: this serve landed out, or was a let
 SET_OVER = 0.10                       # a set may end after an odd number of games: the count starts again
-LOOSE_IN, LOOSE_OUT = 0.002, 0.02     # going into and out of a stretch without games
-START_AT_LOVE = 0.7                   # the video starts with a new game
+START_LOOSE, LOOSE_OUT = 0.1, 0.05    # the video starts with a stretch without games; it is over after this point
+SAME_SPOT, SAME_ENDS = 0.8, 0.97      # the next practice serve comes from the same spot; the players stay at their ends
+START_AT_LOVE = 0.7                   # a video that starts in play starts with a new game
 TIEBREAK = 0.03                       # a tiebreak follows this game (after 6-6, or instead of a last set)
 TIEBREAK_OVER = 0.15                  # ... and is over after this point, from the 7th on
 
@@ -48,7 +57,8 @@ def _game(no_ad):
 class _Board:
     """All states of the scoreboard. A state: who serves (0 = the player at the near end when the video starts), whether the
     players have swapped ends, whether an odd game is being played, and the score of the game. Then the tiebreaks: who
-    served first, whether the ends were swapped at its start, None, and the points played. The last state is 'no games'."""
+    served first, whether the ends were swapped at its start, None, and the points played. Last, from number `loose` on, the
+    states before the first game: practice serves from one of the four spots, or just hitting, at either ends."""
 
     def __init__(self, no_ad=False, stay=False, one_server=False):
         """no_ad: the point after deuce decides the game. stay: nobody changes ends. one_server: the same player serves on."""
@@ -63,11 +73,14 @@ class _Board:
         n = len(self.states)
         now = [(p, z, sum(s)) if odd is not None else ((p + (s + 1) // 2) % 2, z if stay else (z + s // 6) % 2, s)
                for p, z, odd, s in self.states]                  # (serving now, ends swapped now, points played)
-        self.near_serves = np.array([p == z for p, z, _ in now] + [False])
-        self.swapped = np.array([z == 1 for _, z, _ in now] + [False])
-        self.deuce = np.array([k % 2 == 0 for _, _, k in now] + [False])
-        self.love = np.array([s == (0, 0) for _, _, _, s in self.states] + [False])
-        self.move = np.zeros((2, n + 1, n + 1))                  # [server won, returner won]
+        loose = [(near, z, deuce) for z in (False, True) for near, deuce in
+                 ((True, True), (True, False), (False, True), (False, False), (None, None))]          # None: just hitting
+        self.loose, self.hitting = n, np.array([False] * n + [near is None for near, _, _ in loose])
+        self.near_serves = np.array([p == z for p, z, _ in now] + [near is True for near, _, _ in loose])
+        self.swapped = np.array([z == 1 for _, z, _ in now] + [z for _, z, _ in loose])
+        self.deuce = np.array([k % 2 == 0 for _, _, k in now] + [deuce is True for _, _, deuce in loose])
+        self.love = np.array([s == (0, 0) for _, _, _, s in self.states] + [False] * len(loose))
+        self.move = np.zeros((2, n + len(loose), n + len(loose)))                  # [server won, returner won]
         tiebreak = 0.0 if one_server else TIEBREAK
         for i, (p, z, odd, s) in enumerate(self.states[:games]):
             q = p if one_server else 1 - p
@@ -90,27 +103,26 @@ class _Board:
             self.move[:, i, at[p, z, None, k + 1 if k < 23 else 12]] = 1 - over       # serves and ends repeat every 12 points
             for ends in {z} if stay else {0, 1}:                 # the next set can start from either end
                 self.move[:, i, at[1 - p, ends, 1, (0, 0)]] = over / (1 if stay else 2)
-        self.move[:, :n] *= 1 - LOOSE_IN
-        self.move[:, :n, n] = LOOSE_IN
-        self.move[:, n, :n] = LOOSE_OUT * self.love[:n] / self.love[:n].sum()
-        self.move[:, n, n] = 1 - LOOSE_OUT
-        self.loose = n
+        self.move[:, n:, :n] = LOOSE_OUT * self.love[:n] / self.love[:n].sum()
+        for i, (near, z, deuce) in enumerate(loose, n):
+            for j, (near2, z2, deuce2) in enumerate(loose, n):
+                spot = SAME_SPOT if (near, deuce) == (near2, deuce2) else (1 - SAME_SPOT) / 4
+                self.move[:, i, j] = (1 - LOOSE_OUT) * spot * (SAME_ENDS if z == z2 else 1 - SAME_ENDS)
+        in_play = np.where(self.love, START_AT_LOVE / self.love.sum(), (1 - START_AT_LOVE) / n) * (np.arange(len(self.love)) < n)
+        start = np.where(self.swapped, 0.0, (1 - START_LOOSE) * in_play + START_LOOSE / 5 * (np.arange(len(self.love)) >= n))
+        self.start = start / start.sum()
 
 
 def _likelihoods(board, r):
     """(server wins, returner wins, no point) for one reading: how well it fits each state."""
-    n = board.loose + 1
+    n = len(board.near_serves)
     fit = np.ones(n)
-
-    def weigh(seen, state, right, without_games=0.5):
-        if seen is not None:
-            fit[:-1] *= np.where(state[:-1] == seen, right, 1 - right)
-            fit[-1] *= without_games
-
-    weigh(r["near_serves"], board.near_serves, SERVER)
-    weigh(r["deuce"], board.deuce, DEUCE)
-    # where nobody changes ends, staying put is no sign of games
-    weigh(r["swapped"], board.swapped, ENDS, 0.5 if not board.stay else 1 - ENDS if r["swapped"] else ENDS)
+    if r["near_serves"] is not None:
+        fit *= np.where(board.hitting, 0.5, np.where(board.near_serves == r["near_serves"], SERVER, 1 - SERVER))
+    if r["deuce"] is not None:
+        fit *= np.where(board.hitting, 0.5, np.where(board.deuce == r["deuce"], DEUCE, 1 - DEUCE))
+    if r["swapped"] is not None:
+        fit *= np.where(board.swapped == r["swapped"], ENDS, 1 - ENDS)
     out = []
     for server_won in (True, False):
         if r["near_won"] is None:
@@ -119,7 +131,7 @@ def _likelihoods(board, r):
             right = r["sure"]
             near_won = board.near_serves == server_won
             won = np.where(near_won == r["near_won"], right, 1 - right)
-            won[-1] = 0.5
+            won[board.loose:] = 0.5
         out.append(fit * won * 0.5)
     known = sum(r[k] is not None for k in ("near_serves", "deuce", "swapped", "near_won"))
     return out[0], out[1], np.full(n, 0.5 ** known)
@@ -127,45 +139,62 @@ def _likelihoods(board, r):
 
 def _follow(board, readings):
     """Forward and backward over the readings. -> (log likelihood, one dict per reading)"""
-    n = board.loose + 1
+    n, loose = len(board.start), board.loose
     step = board.move[0] + board.move[1]
-    skip = np.eye(n) * (1 - MISSED) + 0.5 * MISSED * step
-    skip[-1] = np.eye(n)[-1]
-    start = np.where(board.swapped, 0.0, np.where(board.love, START_AT_LOVE / board.love.sum(), (1 - START_AT_LOVE) / n))
+    in_play = np.arange(n)[:, None] < loose
+
+    def passed(x, r, back=False):
+        """One point may have been missed before reading r."""
+        some = r.get("missed", MISSED)
+        moved = step @ x if back else x @ step
+        if back:
+            return np.where(in_play[:, 0], (1 - some) * x + 0.5 * some * moved, x)
+        kept = np.where(in_play[:, 0], x, 0.0)
+        return np.where(in_play[:, 0], (1 - some) * x, x) + 0.5 * some * (kept @ step)
+
     fits = [_likelihoods(board, r) for r in readings]
-    ahead, total = [start / start.sum()], 0.0
-    for win, lose, none in fits:
-        here = ahead[-1] @ skip
-        a = (1 - EXTRA) * ((here * win) @ board.move[0] + (here * lose) @ board.move[1]) + EXTRA * here * none
+    ahead, total = [board.start], 0.0
+    for r, (win, lose, none) in zip(readings, fits):
+        here, extra = passed(ahead[-1], r), r.get("doubt", EXTRA)
+        a = (1 - extra) * ((here * win) @ board.move[0] + (here * lose) @ board.move[1]) + extra * here * none
         total += np.log(a.sum())
         ahead.append(a / a.sum())
     back = np.ones(n)
     out = []
     for i in range(len(readings) - 1, -1, -1):
-        win, lose, none = fits[i]
-        here = ahead[i] @ skip
-        won = (1 - EXTRA) * here * win * (board.move[0] @ back)
-        lost = (1 - EXTRA) * here * lose * (board.move[1] @ back)
-        no = EXTRA * here * none * back
+        r, (win, lose, none) = readings[i], fits[i]
+        here, extra = passed(ahead[i], r), r.get("doubt", EXTRA)
+        won = (1 - extra) * here * win * (board.move[0] @ back)
+        lost = (1 - extra) * here * lose * (board.move[1] @ back)
+        no = extra * here * none * back
         whole = won.sum() + lost.sum() + no.sum()
         state = (won + lost + no) / whole
-        near = won[board.near_serves].sum() + lost[~board.near_serves].sum()
-        games = won[:-1].sum() + lost[:-1].sum()
-        near_games = near - lost[-1]
-        out.append(dict(near_won=near_games / games if games > 0 else 0.5, no_point=no.sum() / whole, loose=state[-1],
-                        near_serves=state[:-1][board.near_serves[:-1]].sum() / max(state[:-1].sum(), 1e-12),
-                        swapped=state[:-1][board.swapped[:-1]].sum() / max(state[:-1].sum(), 1e-12),
-                        score=board.states[int(state[:-1].argmax())][3]))    # just a number in a tiebreak
-        b = (1 - EXTRA) * (win * (board.move[0] @ back) + lose * (board.move[1] @ back)) + EXTRA * none * back
-        back = skip @ b
+        won, lost, play = won[:loose], lost[:loose], state[:loose]
+        near_serves, swapped = board.near_serves[:loose], board.swapped[:loose]
+        games = won.sum() + lost.sum()
+        out.append(dict(near_won=(won[near_serves].sum() + lost[~near_serves].sum()) / games if games > 0 else 0.5,
+                        no_point=no.sum() / whole, loose=state[loose:].sum(),
+                        near_serves=play[near_serves].sum() / max(play.sum(), 1e-12),
+                        swapped=play[swapped].sum() / max(play.sum(), 1e-12),
+                        score=board.states[int(play.argmax())][3]))          # just a number in a tiebreak
+        b = (1 - extra) * (win * (board.move[0] @ back) + lose * (board.move[1] @ back)) + extra * none * back
+        back = passed(b, r, back=True)
         back /= back.sum()
     return total, out[::-1]
 
 
+def _missed(rest):
+    """How likely a point was missed in this many seconds since the last one."""
+    return MISSED if pd.isna(rest) else MISSED_SOON if rest < SOON_S else MISSED_LATE if rest > LATE_S else MISSED
+
+
 FORMATS = [dict(), dict(no_ad=True), dict(stay=True), dict(stay=True, no_ad=True), dict(stay=True, one_server=True)]
-UNUSUAL = 3.0                         # another format has to fit this much better (log) than a normal match
+UNUSUAL = dict(no_ad=3.0, stay=6.0, one_server=3.0)           # so much better (log) than a normal match it has to fit
 MIN_POINTS = 6                        # fewer say nothing about the score
+MIN_PRACTICE = 3                      # so many at the start that fit no game are practice
+NO_POINT = 0.7                        # a piece of play more likely than this to be no point is left out
 CLEAR = 0.8                           # a winner less likely than this is marked unsure
+LEFT_OUT = dict(winner=None, loser=None, reason="between_points", error_type=None, serve_fault=False, unsure=False)
 OTHER = {"near": "far", "far": "near"}
 _BOARDS = {}
 
@@ -179,15 +208,16 @@ def read(readings):
         if k not in _BOARDS:
             _BOARDS[k] = _Board(**how)
         total, out = _follow(_BOARDS[k], readings)
-        total -= UNUSUAL if k else 0.0
+        total -= sum(UNUSUAL[x] for x in how)
         if best is None or total > best[0]:
             best = (total, out, how)
     return best[1], best[2]
 
 
-def add_readings(events, out, end_swaps=None):
-    """Two more columns for the outcome rows of point_rules.decide, the same for all pieces of a point: 'deuce', served from
-    the deuce side, and 'swapped', the players' ends by their outfits (end_swaps)."""
+def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
+    """More columns for the outcome rows of point_rules.decide, the same for all pieces of a point: 'deuce', served from
+    the deuce side; 'swapped', the players' ends by their outfits (end_swaps); 'rest', seconds since the point before (nan
+    across a cut in the video); 'doubt', how often play that looks like this is no point."""
     hits = events[events.event_type == "hit"].sort_values("frame").drop_duplicates("rally_id").set_index("rally_id")
     deuce = {}
     for point, rows in out[out.point >= 0].groupby("point"):
@@ -197,17 +227,42 @@ def add_readings(events, out, end_swaps=None):
             deuce[point] = bool(lined_up.formation_deuce)
         elif serves:
             deuce[point] = bool((serves[0].table_y > config.TABLE_H / 2) == (serves[0].player_side == "near"))
-    out = out.assign(deuce=[deuce.get(p) for p in out.point])
+    info = events.groupby("rally_id")[["formation", "cut_before"]].first()
+    points = [(p, rows, info.loc[rows.rally_id]) for p, rows in out[out.point >= 0].sort_values("start_frame").groupby("point")]
+    rest, doubt, lined_up = {}, {}, {p: (seen.formation >= 0).any() for p, _, seen in points}
+    for k, (point, rows, seen) in enumerate(points):
+        start = rows.start_frame.iloc[0]
+        rest[point] = np.nan if seen.cut_before.iloc[0] or not k else (start - points[k - 1][1].end_frame.iloc[-1]) / fps
+        doubt[point] = max(EXTRA, DOUBT_NO_REST if rest[point] < NO_REST else 0,
+                           0 if lined_up[point] else DOUBT_LONE_HIT if rows.n_hits.sum() == 1 else DOUBT_NO_LINE_UP)
+    for (a, rows, _), (b, after, _) in zip(points, points[1:]):
+        if rest[b] <= SECOND_SERVE_S and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
+                and deuce.get(a) == deuce.get(b):
+            doubt[a] = max(doubt[a], DOUBT_FAULT if serve_out(events, rows.rally_id.iloc[-1]) else DOUBT_LET)
+            doubt[b] = EXTRA
+    out = out.assign(deuce=[deuce.get(p) for p in out.point], rest=[rest.get(p, np.nan) for p in out.point],
+                     doubt=[doubt.get(p, EXTRA) for p in out.point])
     if end_swaps is not None:
         out["swapped"] = [bool(end_swaps.get(int(r), False)) for r in out.rally_id]
     return out
 
 
+def serve_out(events, rally_id):
+    """Did the serve that opened this rally land clearly outside the service box?"""
+    e = events[events.rally_id == rally_id].sort_values("frame")
+    if len(e) < 2 or e.event_type.iloc[1] != "bounce" or e.player_side.iloc[0] not in OTHER:
+        return False
+    x, y = e.table_x.iloc[1], e.table_y.iloc[1]
+    beyond = abs(x - config.TABLE_W / 2) - SERVICE_BOX
+    aside = max(SINGLES_LINE - y, y - (config.TABLE_H - SINGLES_LINE))
+    return bool(max(beyond, aside) > CLEARLY_OUT)
+
+
 def correct(out):
     """Correct the outcome rows (with add_readings' columns) by the score: who won, who served, which calls are unsure. New
     columns: chance, how likely the winner is right; server_points and returner_points, the score before the point; tiebreak,
-    whether it is part of one; no_ad, whether the point after deuce decides the game; swapped, where the outfits said nothing. Calls made by the players
-    (column manual) stay as they are, and count as sure."""
+    whether it is part of one; no_ad, whether the point after deuce decides the game; swapped, where the outfits said nothing;
+    practice, played before the first game. Calls made by the players (column manual) stay as they are, and count as sure."""
     manual = out["manual"] != "" if "manual" in out else pd.Series(False, index=out.index)
     decided = out[(out.point >= 0) & out.winner.isin(list(OTHER))].groupby("point").tail(1)
     if len(decided) < MIN_POINTS:
@@ -215,13 +270,24 @@ def correct(out):
     known = lambda v: None if v is None or pd.isna(v) else bool(v)
     readings = [dict(near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
-                     sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE) for r in decided.itertuples()]
+                     sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE,
+                     doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), missed=_missed(getattr(r, "rest", np.nan)))
+                for r in decided.itertuples()]
     found, how = read(readings)
     out = out.assign(chance=np.where(out.unsure, UNSURE, SURE), server_points=np.nan, returner_points=np.nan,
                      tiebreak=False, no_ad=bool(how.get("no_ad")))
-    changed = 0
-    for last, f in zip(decided.index, found):
-        if f["loose"] > 0.5:                      # no games here: nothing to correct with
+    out["practice"] = False
+    may_drop = ("rest" in out) & ~out.point.isin(out.point[manual])      # a report saved without `rest` keeps what it counted
+    before = sum(f["loose"] > 0.5 for f in found)               # points before the first game: no score to correct them with
+    if before >= MIN_PRACTICE and len(found) - before >= MIN_POINTS:
+        out["practice"] = may_drop & (out.start_frame < out.start_frame[out.point == out.point[decided.index[before]]].min())
+        out.loc[out.practice, list(LEFT_OUT)] = list(LEFT_OUT.values())
+    changed, dropped = 0, 0
+    for last, f in list(zip(decided.index, found))[before:]:
+        whole = out.point == out.point[last]
+        if f["no_point"] > NO_POINT and may_drop[last]:
+            dropped += 1
+            out.loc[whole, list(LEFT_OUT)] = list(LEFT_OUT.values())
             continue
         server = "near" if f["near_serves"] > 0.5 else "far"
         if not isinstance(f["score"], tuple):
@@ -231,14 +297,14 @@ def correct(out):
         if manual[last]:
             continue
         winner = "near" if f["near_won"] > 0.5 else "far"
-        out.loc[(out.point == out.point[last]) & ~manual, "server"] = server
+        out.loc[whole & ~manual, "server"] = server
         if winner != out.winner[last]:            # so the last shot was misread: not a miss but a winner, or the other way round
             changed += 1
             other_way = {"opponent_error": "opponent_no_return", "opponent_no_return": "opponent_error"}
             out.loc[last, ["winner", "loser", "reason", "error_type"]] = [
                 winner, OTHER[winner], other_way.get(out.reason[last], out.reason[last]), None]
         missed = bool(out.reason[last] == "opponent_error" and out.n_hits[last] <= 1 and out.loser[last] == server)
-        first_fault = (out.reason[out.point == out.point[last]] == "first_serve_fault").any()
+        first_fault = (out.reason[whole] == "first_serve_fault").any()
         if missed and not first_fault and not out.serve_fault[last]:       # no double fault: the rally was not seen
             out.loc[last, "reason"], missed = NOT_SEEN, False
         out.loc[last, "serve_fault"] = missed
@@ -247,5 +313,6 @@ def correct(out):
     if "swapped" not in out and np.mean([f["loose"] for f in found]) < 0.5:
         ends = pd.Series([float(f["swapped"] > 0.5) for f in found], index=decided.index)
         out["swapped"] = ends.reindex(out.index).bfill().ffill() == 1       # a point's row is its last one
-    print(f"[score] followed the score ({how or 'normal games'}): {changed} of {len(readings)} winners corrected")
+    print(f"[score] followed the score ({how or 'normal games'}): {changed} of {len(readings)} winners corrected, "
+          f"{out.practice.sum()} pieces of practice and {dropped} other pieces of play left out")
     return out
