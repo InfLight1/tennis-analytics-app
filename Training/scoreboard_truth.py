@@ -28,12 +28,12 @@ ROWS = ((905, 980), (982, 1057))   # top and bottom row bands (same frame pixels
 MOVED_UP = {"VmAJb-1wqdE": 880}    # videos with the same board in the top corner: pixels higher
 # Videos with SwingVision's board (white text on a dark panel, top left): where its rows, its serve dot and its
 # digits sit, and how tall a digit is. The panel grows with the names, so each video has its own.
-PLAIN = {"Zi5lvqmDCoM_s1": dict(rows=((25, 95), (108, 175)), dot=(220, 246), digits=280, tall=(24, 45), levels=(170,), gap=4,
+PLAIN = {"Zi5lvqmDCoM_s1": dict(rows=((25, 95), (108, 175)), dot=(220, 246), digits=280, tall=(24, 45), levels=(170,),
                                 any_points=True),
          "5fTw6ytQS60": dict(rows=((28, 84), (90, 148)), dot=(296, 322), digits=360, tall=(20, 40)),
-         "lTyVR5LnRr8": dict(rows=((22, 64), (70, 110)), dot=(336, 362), digits=376, tall=(16, 34)),
+         "lTyVR5LnRr8": dict(rows=((22, 64), (70, 110)), dot=(336, 362), digits=376, tall=(13, 34)),
          "JjTnY3O61Jw": dict(rows=((24, 74), (80, 130)), dot=(314, 342), digits=366, tall=(18, 38)),
-         "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(16, 34)),
+         "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(13, 34)),
          "hjDXclS8FCo": dict(rows=((25, 95), (108, 175)), dot=(254, 284), digits=320, tall=(24, 45), any_points=True)}
 # Boards with a yellow games box and white points beside it: rows, serve dot (white, or black off the panel),
 # games box and points box.
@@ -127,7 +127,7 @@ def read_row(img, hsv, band, tpl, unknown):
     return games, pts, dot
 
 
-def digits_in(mask, tall, tpl, unknown, x0=0, gap=2.2):
+def digits_in(mask, tall, tpl, unknown, x0=0, gap=4):
     """Numbers (as strings) made of the glyphs in a mask, left to right, or None when a glyph has no template."""
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
     numbers, right = [], -99
@@ -153,7 +153,7 @@ def read_plain_row(img, hsv, board, row, tpl, unknown):
     d0, d1 = board["dot"]
     for level in board.get("levels", (170, 150, 135, 195)):                  # thin strokes fade when a bright sky shows through the panel
         white = ((hsv[y0:y1, :, 2] > level) & (hsv[y0:y1, :, 1] < 60)).astype(np.uint8)
-        numbers = digits_in(white, board["tall"], tpl, unknown, board["digits"], board.get("gap", 2.2))
+        numbers = digits_in(white, board["tall"], tpl, unknown, board["digits"])
         if not numbers or len(numbers) < 2:
             continue
         points = numbers[-1].replace("AD", "A")
@@ -245,21 +245,30 @@ def pval(p):
     return int(p) if p.isdigit() else None
 
 
+def game_winner(dg, points):
+    """Row whose games went up by one, if one point could end the game or tiebreak at these points; else scores were missed."""
+    if dg not in ([1, 0], [0, 1]):
+        return None
+    own, other = pval(points[dg.index(1)]), pval(points[dg.index(0)])
+    if own is None or other is None:
+        return None
+    won = own >= 6 and own > other or points[dg.index(1)] in ("40", "A") and own >= other
+    return dg.index(1) if won else None
+
+
 def winner(a, b):
     """Row that won the point taking score a to b, or None if the change isn't one point."""
     ga, pa, gb, pb = (a[0], a[2]), (a[1], a[3]), (b[0], b[2]), (b[1], b[3])
     if len(ga[0]) != len(gb[0]):                         # a set ended: a new set column appeared
         if len(gb[0]) != len(ga[0]) + 1:
             return None
-        up = [int(gb[r][len(ga[r]) - 1]) - int(ga[r][-1]) for r in (0, 1)]
-        return 0 if up == [1, 0] else 1 if up == [0, 1] else None
+        dg = [int(gb[r][len(ga[r]) - 1]) - int(ga[r][-1]) for r in (0, 1)]
+        return game_winner(dg, pa)
     dg = [int(gb[r][-1]) - int(ga[r][-1]) for r in (0, 1)]
     if any(int(x) != int(y) for r in (0, 1) for x, y in zip(ga[r][:-1], gb[r][:-1])):
         return None
-    if dg in ([1, 0], [0, 1]):
-        return dg.index(1)
     if dg != [0, 0]:
-        return None
+        return game_winner(dg, pa)
     va, vb = [pval(p) for p in pa], [pval(p) for p in pb]
     if None in va or None in vb:
         return None

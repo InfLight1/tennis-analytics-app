@@ -56,6 +56,8 @@ P = dict(                # every tunable number
     beside_net=80.0,     # doubles: someone further outside the sidelines than this (cm) at the net is on a bench or a chair
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
+    slow_serve=1300.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
+    c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
 )
 DOUBLES = dict(          # four players hide the ball more often: a point needs less proof, but more room to the next one
     c_rally=10.0, rest_s=3.0,
@@ -697,6 +699,10 @@ def decode_chunk(fl, times, S=None):
     hidden = ((S["sc"] < -1e8) & (seen[:, None] <= 3) & (((ta == BN) & (tb == HN)) | ((ta == BF) & (tb == HF)))[None]
               & (span <= P["hidden_s"] * fps) & np.isfinite(S["p1"]).all(2))
     S["sc"] = np.where(hidden, -P["miss"] * span - P["c_hidden"] - P["c_event"], S["sc"])
+    slow = np.clip((P["slow_serve"] - np.linalg.norm(S["v0"], axis=2)) / 500, 0, 1)
+    S["sc"] = S["sc"] - P["c_slow_serve"] * slow * ((ta == SN) | (ta == SF))
+    ahead = S["v0"][..., 0] * np.where(ta == HN, 1, -1)
+    S["sc"] = S["sc"] - P["c_backward"] * np.clip((-150 - ahead) / 200, 0, 1) * ((ta == HN) | (ta == HF))
     S["sc"] = S["sc"] - P["c_at_tape"] * ((np.abs(S["p0"][..., 0] - NET_X) < P["at_tape"]) & (tb == NT)[None])
     S["sc"] = S["sc"] - P["c_over_tape"] * (_over_tape(fl, times)[ib][:, None] & (tb == NT)[None])
 

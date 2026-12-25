@@ -45,6 +45,12 @@ LONG = [((30, 560, 90), (2560, 400, 3.3), 45)]
 WINNER = [((30, 560, 90), (1750, 250, 3.3), 32), ((1750, 250, 3.3), (2700, 150, 60), 28)]
 
 
+def boxes(cam, path, start):
+    px, size = cam.project(path)[0], 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
+    return pd.DataFrame(dict(frame=start + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
+                             y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
+
+
 def scene(cam, last=LONG, partners=()):
     """A serve in, a return, and a last shot by the near player: long, or a winner nobody reaches.
     partners: where the doubles partners stand."""
@@ -52,12 +58,9 @@ def scene(cam, last=LONG, partners=()):
             ((2430, 200, 100), (500, 500, 3.3), 38), ((500, 500, 3.3), (30, 560, 90), 20)] + last
     path = np.concatenate([flight(*leg) for leg in legs] + [np.array([legs[-1][1]])])
     start = 90
-    px, _ = cam.project(path)
-    size = 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
-    balls = pd.DataFrame(dict(frame=start + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
-                              y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
+    balls = boxes(cam, path, start)
     people = []
-    for frame in range(start + len(px) + 60):
+    for frame in range(start + len(path) + 60):
         for tid, (x, y, tall) in enumerate(((-20, 480, 180), (2450, 190, 180), *partners)):
             foot, head = cam.project([[x, y, 0], [x, y, tall]])[0]
             h = foot[1] - head[1]
@@ -148,6 +151,26 @@ class BallFlight(unittest.TestCase):
         self.assertEqual(ev.in_bounds[ev.event_type == "bounce"].tolist(), [True, True, False])
         self.assertTrue((ev.formation_side == "near").all())
 
+    def test_the_toss_is_not_the_serve(self):
+        """The toss is followed well, the fast serve only roughly."""
+        cam = phone()
+        balls, people, times = scene(cam)
+        toss = flight((0, 480, 150), (20, 450, 265), 24)[:-1]
+        serve = balls.frame.between(times[0], times[1])
+        balls.loc[serve, ["pixel_x", "pixel_y"]] += np.random.default_rng(0).normal(0, 20, (serve.sum(), 2))
+        balls = pd.concat([boxes(cam, toss, times[0] - len(toss)), balls], ignore_index=True)
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS)
+        self.assertEqual(ev.event_type.tolist(), ["hit", "bounce", "hit", "bounce", "hit", "bounce"])
+        self.assertLessEqual(abs(ev.frame.iloc[0] - times[0]), 3)
+
+    def test_a_ball_that_flies_back_over_the_player_was_hit_by_the_other_side(self):
+        """The far partner reaches over and knocks the ball back from the net, right where the near partner stands."""
+        cam = phone()
+        balls, people, _ = scene(cam, [((30, 560, 90), (1230, 400, 150), 26), ((1230, 400, 150), (300, 1000, 3.3), 45)],
+                                 [(1100, 400, 180), (1500, 650, 180)])
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, doubles=True)
+        self.assertEqual(ev.player_side[ev.event_type == "hit"].tolist(), ["near", "far", "near", "far"])
+
     def test_a_ball_hidden_behind_the_player_does_not_split_the_rally(self):
         """Nothing is seen between the bounce at the near player's feet and the hit after it."""
         cam = phone()
@@ -184,14 +207,10 @@ class BallFlight(unittest.TestCase):
     @staticmethod
     def _seen(path, cam, hide=lambda frame: False, extra=None):
         """Flights of one path that starts at frame 100, without the frames that hide() names."""
-        def rows(path, start):
-            px, size = cam.project(path)[0], 6.7 * cam.f / np.linalg.norm(path - cam.pos, axis=1) + 3
-            return pd.DataFrame(dict(frame=start + np.arange(len(px)), pixel_x=px[:, 0], pixel_y=px[:, 1], x1=px[:, 0] - size / 2,
-                                     y1=px[:, 1] - size / 2, x2=px[:, 0] + size / 2, y2=px[:, 1] + size / 2, confidence=0.8))
-        balls = rows(path, 100)
+        balls = boxes(cam, path, 100)
         balls = balls[~balls.frame.map(hide)]
         if extra is not None:
-            balls = pd.concat([balls, rows(*extra)], ignore_index=True).sort_values("frame", ignore_index=True)
+            balls = pd.concat([balls, boxes(cam, *extra)], ignore_index=True).sort_values("frame", ignore_index=True)
         f, p = ball_flight.ball_arrays(balls)
         return ball_flight.Flights(cam, ball_flight.candidate_boxes(balls, f, p), FPS, np.full((400, 2, 2), np.nan))
 
