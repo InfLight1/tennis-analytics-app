@@ -171,6 +171,18 @@ class BallFlight(unittest.TestCase):
         ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, doubles=True)
         self.assertEqual(ev.player_side[ev.event_type == "hit"].tolist(), ["near", "far", "near", "far"])
 
+    def test_how_far_the_ball_is_out_of_reach(self):
+        cam = phone()
+        foot, head = cam.project([[-20, 480, 0], [-20, 480, 180]])[0]
+        tall, x = foot[1] - head[1], foot[0]
+        box = dict(x1=x - 50, x2=x + 50, y1=head[1], y2=foot[1])
+        people = pd.DataFrame([dict(frame=f, **box) for f in range(0, 41)])
+        ball = np.array([[x, head[1] + 10], [x + 50 + 2 * tall, head[1] + 10], [x + 50 + 2 * tall, head[1] + 10]])
+        off = ball_flight.out_of_reach(people, cam, np.array([10, 20, 60]), ball, 70)
+        np.testing.assert_allclose(off[[10, 12, 20], 0], [0, 0, 2], atol=1e-6)      # in the box, just after, two heights off
+        self.assertTrue(np.isnan(off[[5, 60], 0]).all())                            # no ball seen, no player seen
+        self.assertTrue(np.isnan(off[:, 1]).all())                                  # nobody at the far end
+
     def test_a_ball_hidden_behind_the_player_does_not_split_the_rally(self):
         """Nothing is seen between the bounce at the near player's feet and the hit after it."""
         cam = phone()

@@ -25,7 +25,7 @@ import config
 
 
 def run(cands_path, players_path, matrix_path, gt_path, frame_height,
-        out_dir=None, verbose=False, max_frame=None, sound_video=None):
+        out_dir=None, verbose=False, max_frame=None):
     config.FRAME_HEIGHT = frame_height
     import analysis
     import ball_linker
@@ -53,11 +53,7 @@ def run(cands_path, players_path, matrix_path, gt_path, frame_height,
     match_path = os.path.join(out_dir, "match_data.csv")
     events_path = os.path.join(out_dir, "rally_events.csv")
     transform.interpolate_and_transform(raw_path, matrix_path, match_path)
-    sound = None
-    if sound_video:
-        import sound_hits
-        sound = sound_hits.video_sound_frames(sound_video, config.TRACKER_FRAME_RATE)
-    analysis.run_analysis(match_path, output_path=events_path, sound_frames=sound, frame_height=frame_height)
+    analysis.run_analysis(match_path, output_path=events_path, frame_height=frame_height)
 
     res = evaluate_events.evaluate(events_path, gt_path, verbose=verbose)
     evaluate_events.print_summary(events_path, res)
@@ -74,6 +70,5 @@ if __name__ == "__main__":
     ap.add_argument("--max-frame", type=int)
     ap.add_argument("--out-dir")
     ap.add_argument("-v", "--verbose", action="store_true")
-    ap.add_argument("--sound-video", help="video whose audio checks the guessed hits (sound_hits.py)")
     a = ap.parse_args()
-    run(a.cands, a.players, a.matrix, a.gt, a.frame_height, a.out_dir, a.verbose, a.max_frame, a.sound_video)
+    run(a.cands, a.players, a.matrix, a.gt, a.frame_height, a.out_dir, a.verbose, a.max_frame)

@@ -7,9 +7,10 @@ find_events(ball, players, cam, fps, candidates, setups) -> DataFrame in the ral
 3. every pair of candidates within 2.6 s is fitted as one flight (linear least squares, gravity + drag),
    once for each pair of event labels, all pairs solved together.
 4. dynamic programming over the flights picks serves, hits, bounces, net and ends.
+5. the hits and bounces found so teach hit_sounds what they sound like in this video; step 4 again with the sound.
 """
-import hashlib
-import os
+from concurrent.futures import ProcessPoolExecutor
+import contextlib
 
 import numpy as np
 import pandas as pd
@@ -59,6 +60,8 @@ P = dict(                # every tunable number
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
     slow_serve=1300.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
     c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
+    reach=0.8, no_reach=1.5, c_reach=12.0,     # how far from a player's box in the picture (in body heights) the ball can be hit
+    sound_w=2.0, sound_max=5.0,          # what the sound (hit_sounds) adds to a hit or bounce, per unit of log odds, up to this many
 )
 DOUBLES = dict(          # four players hide the ball more often: a point needs less proof, but more room to the next one
     c_rally=10.0, rest_s=3.0,
@@ -170,6 +173,20 @@ def closest(team, nframes, f, px):
     dv = np.maximum(np.maximum(team.y1 - v, v - team.y2), 0)
     off = np.hypot(du, 0.5 * dv) / (team.y2 - team.y1)
     return _bridged(_first_per_side(team, off.fillna(9.0 - (team.x - NET_X).abs() / 1e4), nframes))
+
+
+def out_of_reach(players, cam, f, px, nframes):
+    """(nframes, 2): how far the seen ball is in the picture from the nearest player at each end, in body heights; nan where
+    either is not seen. f, px: the linked ball."""
+    d = players.dropna(subset=["x1"])
+    d = d.merge(pd.DataFrame(dict(frame=f, u=px[:, 0], v=px[:, 1])), on="frame")
+    out = np.full((nframes, 2), np.nan)
+    if len(d):
+        feet = cam.ground(np.c_[(d.x1 + d.x2) / 2, d.y2])[:, 0]
+        off = np.hypot(np.maximum(np.maximum(d.x1 - d.u, d.u - d.x2), 0), np.maximum(np.maximum(d.y1 - d.v, d.v - d.y2), 0))
+        off = (off / np.maximum(d.y2 - d.y1, 1.0)).groupby([d.frame, np.where(feet < NET_X, 0, 1)]).min().unstack()
+        out[:] = off.reindex(index=range(nframes), columns=[0, 1])
+    return pd.DataFrame(out).rolling(5, center=True, min_periods=1).min().to_numpy()         # the seen moment closest to them
 
 
 def ball_arrays(ball):
@@ -345,8 +362,9 @@ def candidate_times(f, px, when):
 class Flights:
     """Linear fit: parameters p0(3), v0(3), extra vertical acceleration(1)."""
 
-    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0, late=None):
+    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0, late=None, off=None):
         self.at_net = np.asarray(at_net, int)
+        self.off = off                                       # from out_of_reach
         self.setups = setups
         f, px, valid, linked, size = boxes
         self.depth = ball_distance(cam, size)
@@ -631,16 +649,6 @@ class Flights:
 
 
 # ------------------------------------------------------------------ decoding
-CACHE = None       # a folder: keep solved flights between tuning runs (rule changes then rerun in seconds; workers=1 only)
-
-
-def _cache_file(fl, times):
-    if not CACHE:
-        return None
-    h = hashlib.md5(times.tobytes() + fl.px.tobytes() + fl.cam.params().tobytes() + repr([P[k] for k in ("depth_sig", "size_w", "border_px", "tau", "sig_px", "miss", "far_min_x", "far_serve_x")]).encode() + fl.valid.tobytes() + fl.pl[times[0]:times[-1]].tobytes() + fl.servers[times[0]:times[-1]].tobytes())
-    return os.path.join(CACHE, h.hexdigest() + ".npy")
-
-
 BATCH = 300        # pairs of times solved together
 SOLVED = ("sc", "p0", "p1", "v0", "v1", "s0", "se", "gain")
 
@@ -673,18 +681,19 @@ def _joined(parts):
     return {k: np.concatenate([p[k] for p in parts]) for k in SOLVED}
 
 
-def solve_all(fl, times):
-    ck = _cache_file(fl, times)
-    if ck and os.path.exists(ck):
-        return np.load(ck, allow_pickle=True).item()
-    S = _joined([solve_batch(fl, times, s) for s in range(0, len(time_pairs(times, fl.fps)[0]), BATCH)])
-    if ck:
-        np.save(ck, {k: v.astype(np.float32) for k, v in S.items()}, allow_pickle=True)
-    return S
+def _heard_bonus(times, heard):
+    """(time, kind) what the sound adds to an event"""
+    out = np.zeros((len(times), 8))
+    if heard is not None:
+        now = heard[np.clip(np.round(times).astype(int), 0, len(heard) - 1)]
+        near, far, near_bounce, far_bounce = np.clip(now, -P["sound_max"], P["sound_max"]).T
+        out[:, :BF + 1] = P["sound_w"] * np.stack([near, far, near, far, near_bounce, far_bounce], 1)
+    return out
 
 
-def decode_chunk(fl, times, S=None):
-    """Best sequence of rallies over one stretch of continuous ball data. S: its solved flights, when already done."""
+def decode_chunk(fl, times, S, heard=None):
+    """Best sequence of rallies over one stretch of continuous ball data. S: its solved flights, from solve_batch.
+    heard: per frame what the sound says (hit_sounds)."""
     n = len(times)
     fps = fl.fps
     ia, ib = time_pairs(times, fps)
@@ -692,8 +701,6 @@ def decode_chunk(fl, times, S=None):
         return []
     npair, nk = len(ia), len(PAIRS)
     ta, tb = np.array(PAIRS).T
-    if S is None:
-        S = solve_all(fl, times)
     S = dict(S)
     S["sc"] = S["sc"] + 3.0 - P["c_event"] + np.where(tb == NT, 5.0 - P["c_net"], 0)[None]
     span = (times[ib] - times[ia])[:, None]
@@ -708,6 +715,12 @@ def decode_chunk(fl, times, S=None):
     S["sc"] = S["sc"] - P["c_backward"] * np.clip((-150 - ahead) / 200, 0, 1) * ((ta == HN) | (ta == HF))
     S["sc"] = S["sc"] - P["c_at_tape"] * ((np.abs(S["p0"][..., 0] - NET_X) < P["at_tape"]) & (tb == NT)[None])
     S["sc"] = S["sc"] - P["c_over_tape"] * (_over_tape(fl, times)[ib][:, None] & (tb == NT)[None])
+    if fl.off is not None:
+        far_off = np.nan_to_num(fl.off[np.clip(times, 0, len(fl.off) - 1)][ib])
+        unreached = P["c_reach"] * np.clip((far_off - P["reach"]) / (P["no_reach"] - P["reach"]), 0, 1)
+        S["sc"] = S["sc"] - unreached[:, :1] * (tb == HN) - unreached[:, 1:] * (tb == HF)
+    bonus = _heard_bonus(times, heard)
+    S["sc"] = S["sc"] + bonus[ib][:, tb] + np.where((ta == SN) | (ta == SF), bonus[ia][:, ta], 0)
 
     into = [[] for _ in range(n)]      # pairs ending at node
     outof = [[] for _ in range(n)]
@@ -1158,36 +1171,50 @@ def _solve_task(task):
 
 
 def _decode_task(task):
-    k, S = task
-    return decode_chunk(*STRETCHES[k], S)
+    k, S, heard = task
+    return decode_chunk(*STRETCHES[k], S, heard)
 
 
-def _decode_side_by_side(stretches, workers):
+@contextlib.contextmanager
+def _helpers(workers, stretches):
+    """map(), shared out over this many processes"""
+    if workers < 2:
+        _start_worker(stretches, P)
+        yield map
+        return
+    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(stretches, dict(P))) as ex:
+        yield ex.map
+
+
+def _solve(share, stretches):
     """The solving is shared out in small batches: one long rally would otherwise keep a single core busy for minutes."""
-    from concurrent.futures import ProcessPoolExecutor
     tasks = []
     for k, (fl, times) in enumerate(stretches):
         ia, ib = time_pairs(times, fl.fps)
         tasks += [(times[ib[s]] - times[ia[s]], k, s) for s in range(0, len(ia), BATCH)]
     tasks.sort(reverse=True)                                                 # longest flights take longest
-    with ProcessPoolExecutor(workers, initializer=_start_worker, initargs=(stretches, dict(P))) as ex:
-        solved = {(k, s): out for (_, k, s), out in zip(tasks, ex.map(_solve_task, [t[1:] for t in tasks]))}
-        parts = [[solved[key] for key in sorted(solved) if key[0] == k] for k in range(len(stretches))]
-        return list(ex.map(_decode_task, [(k, _joined(p) if p else None) for k, p in enumerate(parts)]))
+    solved = {(k, s): out for (_, k, s), out in zip(tasks, share(_solve_task, [t[1:] for t in tasks]))}
+    parts = [[solved[key] for key in sorted(solved) if key[0] == k] for k in range(len(stretches))]
+    return [_joined(p) if p else None for p in parts]
 
 
-def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None):
+def _decode(share, solved, heard=None):
+    return [r for part in share(_decode_task, [(k, S, heard) for k, S in enumerate(solved)]) for r in part]
+
+
+def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None, sound=None):
     """ball: linked ball table (one box per frame); candidates: every detector box; setups: serve formations
-    [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from team_positions."""
+    [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from
+    team_positions. sound: hit_sounds.Sound of the video."""
     singles = dict(P)
     P.update(DOUBLES if team is not None else {})
     try:
-        return _find_events(ball, players, cam, fps, candidates, setups, workers, team)
+        return _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound)
     finally:
         P.update(singles)
 
 
-def _find_events(ball, players, cam, fps, candidates, setups, workers, team):
+def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound):
     f, px = ball_arrays(ball)
     if len(f) < 8:
         return pd.DataFrame(columns=COLS)
@@ -1196,6 +1223,7 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team):
         pl, who = players_by_side(players, cam, nframes), {}
     else:
         pl, who = closest(team, nframes, f, px), dict(servers=_bridged(deepest(team, nframes)), alley=ALLEY)
+    who["off"] = out_of_reach(players, cam, f, px, nframes)
     boxes = candidate_boxes(candidates, f, px)
     parts = [c for c in chunks(f, int(1.8 * fps)) if len(c) >= 8]
     who["late"] = late = frame_timing.lateness([(f[c], px[c]) for c in parts], int(boxes[0].max()) + 1)
@@ -1205,9 +1233,9 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team):
         times = candidate_times(f[c], px[c], f[c] + late[f[c]])
         if len(times) > 1:
             stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups, **who), times))
-    if workers > 1:
-        found = _decode_side_by_side(stretches, workers)
-    else:
-        found = [decode_chunk(fl, times) for fl, times in stretches]
-    rallies = [r for part in found for r in part]
-    return to_rows(rallies, Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)), **who))
+    whole = Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)), **who)
+    with _helpers(workers, stretches) as share:
+        solved = _solve(share, stretches)
+        rows = to_rows(_decode(share, solved), whole)
+        heard = sound.evidence(rows, cam, (np.arange(len(late)) + late) / fps) if sound is not None else None
+        return rows if heard is None else to_rows(_decode(share, solved, heard), whole)

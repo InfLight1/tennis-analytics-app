@@ -2,6 +2,7 @@
 
 Ball flight needs exact timing: at 50 px a frame, a picture half a frame off puts the ball 25 px off.
 - 60 fps film is thinned to 30 by keeping every second picture (even_thinning).
+- A phone that films fewer pictures a second when it gets dark, or drops some, is put on an even clock (loses_time).
 - Film saved at a higher rate by repeating pictures (24 fps saved as 30: every 5th frame is a copy) is rewritten
   without the copies (copy_spacing, ffmpeg's decimate).
 """
@@ -12,6 +13,7 @@ import numpy as np
 
 W, H = 320, 180
 SAMPLE_FRAMES = 150
+MAX_DRIFT = 2.0          # pictures
 RATES = [Fraction(n, d) for n in (24000, 30000, 48000, 60000, 120000, 240000) for d in (1000, 1001)] + [Fraction(n) for n in (25, 50, 90, 100)]
 
 
@@ -27,10 +29,23 @@ def frame_rate(times):
     return known if abs(float(known) * usual - 1) < 5e-4 else Fraction(1 / usual).limit_denominator(1001)
 
 
-def picture_times(video, seconds=60):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+{seconds}",
+def picture_times(video, seconds=60, start=""):
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{start}%+{seconds}",
                           "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(video)], capture_output=True, text=True).stdout
     return [float(x) for x in out.replace(",", " ").split() if x != "N/A"]
+
+
+def loses_time(video, seconds):
+    """Do the pictures drift off an even clock? Then counting them tells the wrong time. Looks at half a minute in five places."""
+    rates = []
+    for q in (0.0, 0.25, 0.5, 0.75, 0.95):
+        t = np.unique(picture_times(video, 30, f"{q * seconds:.2f}" if q else ""))[:-8]      # the last ones come out of order
+        rate = frame_rate(t)
+        if rate:
+            rates.append(float(rate))
+            if np.ptp(t * rates[-1] - np.arange(len(t))) > MAX_DRIFT:
+                return True
+    return bool(rates) and max(rates) > 1.01 * min(rates)
 
 
 def even_thinning(rate, wanted, start=0.0):

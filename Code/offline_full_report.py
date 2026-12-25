@@ -38,7 +38,6 @@ def main():
     ap.add_argument("--camera", help="camera path (camera_steady.save_path): corrects for a bumped or swaying phone")
     ap.add_argument("--marked-at", type=float, default=0.0, help="second of --video the court was marked on")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
-    ap.add_argument("--sound-video", help="video whose audio checks the guessed hits (sound_hits.py)")
     a = ap.parse_args()
 
     config.FRAME_HEIGHT = a.frame_height
@@ -64,10 +63,6 @@ def main():
     detection_merge.merge_and_link([(cands.to_dict("records"), players.to_dict("records"))], total, P["raw"],
                                    frame_w=frame_w, frame_h=a.frame_height, camera=camera, fps=fps)
     transform.interpolate_and_transform(P["raw"], a.matrix, P["match"])
-    sound = None
-    if a.sound_video:
-        import sound_hits
-        sound = sound_hits.video_sound_frames(a.sound_video, a.fps or config.TRACKER_FRAME_RATE)
     events = None
     if a.video:
         import point_finder
@@ -77,7 +72,7 @@ def main():
         events.to_csv(P["events"], index=False)
         classified = resolved = shot_type.classify_shot_types(events)
     else:                                # no usable camera: the older 2D step
-        analysis.run_analysis(P["match"], output_path=P["events"], sound_frames=sound, frame_height=a.frame_height)
+        analysis.run_analysis(P["match"], output_path=P["events"], frame_height=a.frame_height)
         classified = shot_type.classify_shot_types(pd.read_csv(P["events"]))
         labels, _ = player_identity.compute_rally_near_far_labels(pd.read_csv(P["match"]), classified)
         resolved = player_identity.relabel_events_to_near_far(classified, labels)

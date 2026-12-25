@@ -870,20 +870,10 @@ def run_cpu_pipeline_remote(job_id: str):
             print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
 
     # -- analysis: rally segmentation + hit/bounce event detection ---------
-    sound = None
-    try:
-        if not analysis.USE_SOUND_HITS:
-            raise RuntimeError("off (analysis.USE_SOUND_HITS)")
-        import cv2
-        import sound_hits
-        sound = sound_hits.video_sound_frames(p["video_path"], video_fps or config.TRACKER_FRAME_RATE)
-    except Exception as e:   # no audio or unreadable: the point rules run without the sound check
-        print(f"[job {job_id}] sound check skipped: {e}")
     if events_3d is not None:
         events_3d.to_csv(p["events_csv_path"], index=False)
     else:
-        analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], sound_frames=sound,
-                              frame_height=real_height)
+        analysis.run_analysis(p["match_csv_path"], output_path=p["events_csv_path"], frame_height=real_height)
 
     # -- shot_type: serve/volley/groundstroke classification ----------------
     # Bounce-primary as of the 2026-09-23 fix -- see module docstring for
@@ -1139,7 +1129,7 @@ def to_pipeline_fps_remote(job_id: str):
     if "/root/Code" not in sys.path:
         sys.path.insert(0, "/root/Code")
     import frame_copies
-    if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN:
+    if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN and not frame_copies.loses_time(path, seconds):
         copy_every = frame_copies.copy_spacing(path, seconds)
         if not copy_every:
             return fps

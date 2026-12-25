@@ -51,6 +51,24 @@ class KeepEvenlySpacedPictures(unittest.TestCase):
         self.assertEqual(set(kept("120")[1]), {4})
         self.assertEqual(set(kept("50")[1]), {2})        # 25 fps, evenly: better than 30 with jumps
 
+    def test_a_phone_that_films_slower_in_the_dark(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, new = Path(d) / "in.mp4", Path(d) / "new.mp4"
+
+            def film(times, seconds):
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s=64x36:r=30:d={seconds}", "-vf",
+                                f"setpts={times}", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
+                                "-video_track_timescale", "600", str(src)], check=True)
+            film("PTS", 100)
+            self.assertFalse(frame_copies.loses_time(src, 100))
+            film("'if(lt(N,1500),N/30,50+(N-1500)/24)/TB'", 100)                    # 30 pictures a second, then 24
+            self.assertTrue(frame_copies.loses_time(src, 112))
+            subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vf", frame_copies.even_thinning(30, 30)[0], str(new)], check=True)
+            self.assertFalse(frame_copies.loses_time(new, 112))
+            self.assertAlmostEqual(frame_copies.picture_times(new, 200)[-1], 112.5, delta=0.2)
+            film("'(N+3*gte(N,1000))/30/TB'", 100)                                  # three pictures lost at once
+            self.assertTrue(frame_copies.loses_time(src, 100))
+
     def test_rate_with_dropped_pictures(self):
         t = np.delete(np.arange(600) / 60, [50, 51, 200, 333])
         self.assertEqual(frame_copies.frame_rate(np.floor(t * 1000) / 1000), 60)
