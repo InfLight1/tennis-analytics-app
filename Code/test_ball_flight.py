@@ -171,6 +171,18 @@ class BallFlight(unittest.TestCase):
         self.assertFalse(ball_flight._bounced_before_serving(rally("near", 1100.0)))       # died at the net
         self.assertFalse(ball_flight._bounced_before_serving(rally("near", 1700.0)))
 
+    def test_a_ball_that_lands_far_out_ends_the_rally(self):
+        def events(x, y, sigma=10.0, seen="measured"):
+            hit, spot = dict(event_type="hit"), dict(event_type="bounce", sigma_x=sigma, sigma_y=sigma, pos_source=seen)
+            return [hit, dict(spot, table_x=1700.0, table_y=300.0), hit, dict(spot, table_x=x, table_y=y), hit]
+        left = lambda *a, alley=0.0, **k: len(ball_flight._until_clearly_out(events(*a, **k), alley))
+        self.assertEqual((left(-150.0, 400.0), left(300.0, 950.0)), (4, 4))
+        self.assertEqual((left(-30.0, 400.0), left(300.0, 400.0)), (5, 5))                  # too close to the line to be sure; in
+        self.assertEqual((left(-150.0, 400.0, sigma=100.0), left(-150.0, 400.0, seen="player")), (5, 5))
+        self.assertEqual((left(300.0, 950.0, alley=137.0), left(300.0, 1050.0, alley=137.0)), (5, 4))    # doubles
+        serve = events(-150.0, 400.0)[2:]
+        self.assertEqual(ball_flight._until_clearly_out(serve), serve)                      # a serve is out by its own rules
+
     def test_a_ball_that_flies_back_over_the_player_was_hit_by_the_other_side(self):
         """The far partner reaches over and knocks the ball back from the net, right where the near partner stands."""
         cam = phone()

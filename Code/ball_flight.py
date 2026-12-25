@@ -60,6 +60,7 @@ P = dict(                # every tunable number
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
     slow_serve=1300.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
     short_serve=250.0,   # cm: a ball that comes down this far before the net, on the server's side, was bounced before the serve
+    clearly_out=60.0,    # cm outside the court: no player goes on after a ball that lands there
     c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
     reach=0.8, no_reach=1.5, c_reach=12.0,     # how far from a player's box in the picture (in body heights) the ball can be hit
     sound_w=2.0, sound_max=5.0,          # what the sound (hit_sounds) adds to a hit or bounce, per unit of log odds, up to this many
@@ -1094,6 +1095,19 @@ def _lost_landing(fl, seg, next_frame):
                  in_bounds=True if inside is True else np.nan)]                  # play went on, so nobody called it out
 
 
+def _until_clearly_out(ev, alley=0.0):
+    """A return or a later shot that lands far outside the court ends the rally: after that the ball is just knocked back."""
+    hits = 0
+    for i, e in enumerate(ev):
+        hits += e["event_type"] == "hit"
+        if hits > 1 and e["event_type"] == "bounce" and e["pos_source"] == "measured":
+            x, y = e["table_x"], e["table_y"]
+            if max(-x, x - COURT_L) > max(P["clearly_out"], 2 * e["sigma_x"]) or \
+                    max(-y, y - COURT_W) - alley > max(P["clearly_out"], 2 * e["sigma_y"]):
+                return ev[:i + 1]
+    return ev
+
+
 def _bounced_before_serving(ev):
     """Nothing but a ball that leaves the server's hand and comes down far short of the net: no serve does that."""
     if [e["event_type"] for e in ev] != ["hit", "bounce"]:
@@ -1131,7 +1145,7 @@ def to_rows(rallies, fl):
             else:
                 row.update(event_type="net", table_x=NET_X, table_y=np.nan)
             ev.append(row)
-        ev = sorted(ev + lost, key=lambda e: e["frame"])
+        ev = _until_clearly_out(sorted(ev + lost, key=lambda e: e["frame"]), fl.alley)
         nxt = rallies[upcoming][0]["fa"] if upcoming < len(rallies) else int(fl.f[-1]) + 100
         if len(ev) > 1 and ev[-1]["event_type"] == "net" and ev[-2]["event_type"] == "hit":
             if seen_landing(fl, ev[-2]["frame"], ev[-2]["player_side"], nxt):

@@ -113,6 +113,20 @@ class Score(unittest.TestCase):
         self.assertEqual(fixed.server_points.iloc[14], 0)
         self.assertEqual(fixed.practice.sum(), 14)
 
+    def test_hitting_before_a_match_is_no_match(self):
+        """Half an hour of rallies, started by the players in turn, and nobody ever lines up to serve."""
+        hitting = [dict(near_serves=k % 16 < 8, deuce=k % 5 < 3, near_won=k % 3 == 0, swapped=False) for k in range(32)]
+        out = seen(hitting + match())
+        fixed = score_reader.correct(out.assign(lined_up=out.index >= 32))
+        self.assertTrue(fixed.practice[:32].all())
+        self.assertFalse(fixed.practice[32:].any())
+        self.assertEqual((fixed.winner[32:] == "near").tolist(), [p["near_won"] for p in match()])
+
+    def test_a_match_where_the_line_up_is_seen_only_now_and_then(self):
+        out = seen(match())
+        fixed = score_reader.correct(out.assign(lined_up=out.index % 3 == 0))
+        self.assertFalse(fixed.practice.any())
+
     def test_play_that_was_left_out_can_be_brought_back(self):
         warm_up = [dict(near_serves=True, deuce=True, near_won=True, swapped=False)] * 7
         out = seen(warm_up + match()).assign(manual="")

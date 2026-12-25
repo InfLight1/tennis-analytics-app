@@ -31,6 +31,7 @@ DOUBT_FAULT, DOUBT_LET = 0.5, 0.2     # soon the same player lines up on the sam
 SET_OVER = 0.10                       # a set may end after an odd number of games: the count starts again
 START_LOOSE, LOOSE_OUT = 0.1, 0.05    # the video starts with a stretch without games; it is over after this point
 SAME_SPOT, SAME_ENDS = 0.8, 0.97      # the next practice serve comes from the same spot; the players stay at their ends
+LINED_UP, LINED_UP_HITTING = 0.75, 0.1    # somebody is seen lining up to serve: before a point; while just hitting
 START_AT_LOVE = 0.7                   # a video that starts in play starts with a new game
 TIEBREAK = 0.03                       # a tiebreak follows this game (after 6-6, or instead of a last set)
 TIEBREAK_OVER = 0.15                  # ... and is over after this point, from the 7th on
@@ -123,6 +124,9 @@ def _likelihoods(board, r):
         fit *= np.where(board.hitting, 0.5, np.where(board.deuce == r["deuce"], DEUCE, 1 - DEUCE))
     if r["swapped"] is not None:
         fit *= np.where(board.swapped == r["swapped"], ENDS, 1 - ENDS)
+    if r.get("lined_up") is not None:
+        hitting, point = (LINED_UP_HITTING, LINED_UP) if r["lined_up"] else (1 - LINED_UP_HITTING, 1 - LINED_UP)
+        fit *= np.where(board.hitting, hitting / point, 1.0)
     out = []
     for server_won in (True, False):
         if r["near_won"] is None:
@@ -217,7 +221,8 @@ def read(readings):
 def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
     """More columns for the outcome rows of point_rules.decide, the same for all pieces of a point: 'deuce', served from
     the deuce side; 'swapped', the players' ends by their outfits (end_swaps); 'rest', seconds since the point before (nan
-    across a cut in the video); 'doubt', how often play that looks like this is no point."""
+    across a cut in the video); 'doubt', how often play that looks like this is no point; 'lined_up', somebody was seen
+    lining up to serve."""
     hits = events[events.event_type == "hit"].sort_values("frame").drop_duplicates("rally_id").set_index("rally_id")
     deuce = {}
     for point, rows in out[out.point >= 0].groupby("point"):
@@ -241,7 +246,7 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
             doubt[a] = max(doubt[a], DOUBT_FAULT if serve_out(events, rows.rally_id.iloc[-1]) else DOUBT_LET)
             doubt[b] = EXTRA
     out = out.assign(deuce=[deuce.get(p) for p in out.point], rest=[rest.get(p, np.nan) for p in out.point],
-                     doubt=[doubt.get(p, EXTRA) for p in out.point])
+                     doubt=[doubt.get(p, EXTRA) for p in out.point], lined_up=[lined_up.get(p) for p in out.point])
     if end_swaps is not None:
         out["swapped"] = [bool(end_swaps.get(int(r), False)) for r in out.rally_id]
     return out
@@ -270,6 +275,7 @@ def correct(out):
     known = lambda v: None if v is None or pd.isna(v) else bool(v)
     readings = [dict(near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
+                     lined_up=known(getattr(r, "lined_up", None)),
                      sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE,
                      doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), missed=_missed(getattr(r, "rest", np.nan)))
                 for r in decided.itertuples()]

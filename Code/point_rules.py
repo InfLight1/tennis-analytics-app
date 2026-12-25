@@ -10,8 +10,9 @@ import pandas as pd
 import config
 
 OTHER = {"near": "far", "far": "near"}
-CHAIN_S = 10.0              # play that starts again this soon, with no new line-up to serve, belongs to the same point
-REST_S = 4.5                # nobody lines up for the next point sooner than this: the rally went on
+CHAIN_S = 10.0              # play that starts again this soon after a lone serve, with no new line-up, still belongs to that
+                            # point, nearly always; a ball or two hit this soon after a point is just knocked back
+REST_S = 4.5                # the next point starts no sooner than this: until then it is still the same rally
 SECOND_SERVE_S = 20.0       # a second serve comes this soon after the fault
 SHORT_S = 2.5               # a piece this short can be a missed serve
 FAULT_S = 3.0               # the same across a cut in the video: the returner often still hits the missed serve back
@@ -54,7 +55,7 @@ def group_pieces(events, out, fps):
             cur["serve"], cur["fo"] = i, fo or cur["fo"]
             continue
         if fo is None:
-            if gap <= CHAIN_S:
+            if gap < REST_S or gap <= CHAIN_S and _only_a_serve(prev):
                 cur["rows"].append(i)
             else:
                 points.append(dict(rows=[i], fo=None, serve=None))
@@ -84,6 +85,10 @@ def _over(events, r):
     last = events[events.rally_id == r.rally_id].sort_values("frame").iloc[-1]
     return r.n_hits > 1 and last.event_type == "bounce" and last.pos_source == "measured" and \
         pd.notna(last.in_bounds) and not last.in_bounds
+
+
+def _only_a_serve(r):
+    return r.n_hits == 1 or r.reason in ("first_serve_fault", "serve_fault_unconfirmed")
 
 
 def _second_serve(a, b, hits, fo_a, fo_b, fps):

@@ -72,12 +72,18 @@ class PointRules(unittest.TestCase):
         self.assertEqual(out.reason[0], "continued")
         self.assertEqual(out.winner.tolist(), [None, "near"])
 
-    def test_a_ball_lost_for_eight_seconds_is_still_one_point(self):
+    def test_a_ball_lost_for_four_seconds_is_still_one_point(self):
         def found_again(gap):
             return decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, RETURN_IN], 0),
                           rally(2, 190 + gap, [("hit", "far", 2300.0, 300.0, None), RETURN_OUT]))
-        self.assertEqual(found_again(8 * 30).winner.tolist(), [None, "near"])
-        self.assertEqual(found_again(12 * 30).point.tolist(), [0, 1])
+        self.assertEqual(found_again(4 * 30).winner.tolist(), [None, "near"])
+        self.assertEqual(found_again(7 * 30).point.tolist(), [0, 1])          # the players knock the ball about
+
+    def test_a_second_serve_nobody_was_seen_lining_up_for(self):
+        out = decide(rally(1, 100, [SERVE, SERVE_LONG], 0), rally(2, 130 + 9 * 30, [("hit", "near", 300.0, 200.0, None), SERVE_IN,
+                                                                                    RETURN, RETURN_OUT]))
+        self.assertEqual(out.point.tolist(), [0, 0])
+        self.assertEqual(out.winner.tolist(), [None, "near"])
 
     def test_a_missed_serve_that_is_hit_back_before_a_cut_is_still_a_fault(self):
         out = decide(rally(1, 100, [SERVE, SERVE_LONG, RETURN], 0),
