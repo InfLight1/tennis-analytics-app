@@ -149,27 +149,21 @@ def test_progress():
     check(tf[0]["id"] == "errors_net" and tf[0]["players"] == ["A", "B"] and tf[0]["points"] == 8,
           "team focus: the problem most players share comes first")
     check(tf[0]["drill"] == "drill B", "team drill = the one written for whoever lost most to it")
-    finished = {"score": {"completed_sets": [[4, 6], [6, 3]], "match_winner": "player_2"}}
     pl = _pl(8, 4, 20) | {"strengths": [{"id": "winners", "title": "Winners", "detail": "3 of 10", "points": 3, "top": True}]}
-    r = progress.build([{"job_id": "a", "date": "2026-11-01", "player": pl, "slot": "player_2", "match": finished},
-                        {"job_id": "b", "date": "2026-11-08", "player": pl, "slot": "player_1", "result": "loss"},
-                        {"job_id": "c", "date": "2026-11-09", "player": pl, "slot": "player_1"}])
-    a, b, c = r["matches"]
-    check(a["result"] == "win" and a["result_from"] == "app" and a["sets"] == ["6-4", "3-6"],
-          "finished match: win and set scores from the player's side")
-    doubles = progress.build([{"job_id": "d", "date": "2026-11-10", "player": pl, "slot": "player_2",
-                               "match": finished | {"type": "doubles"}}])["matches"][0]
-    check(doubles["result"] is None and doubles["sets"] == [], "doubles: no win or sets from a score that can't be trusted")
-    check(b["result"] == "loss" and b["result_from"] == "player" and c["result"] is None,
-          "player's own result; no points and no score stays blank")
-    more = _pl(8, 4, 20)
-    more["stats"] |= {"points_won": 12, "points_lost": 8}
-    tie = _pl(8, 4, 20)
-    tie["stats"] |= {"points_won": 10, "points_lost": 10}
-    d, e = progress.build([{"job_id": "d", "date": "2026-11-01", "player": more, "slot": "player_1"},
-                           {"job_id": "e", "date": "2026-11-02", "player": tie, "slot": "player_1"}])["matches"]
-    check(d["result"] == "win" and d["result_from"] == "points" and e["result"] is None,
-          "more points won = win; a tie stays blank")
+    r = progress.build([{"job_id": "a", "date": "2026-11-01", "player": pl},
+                        {"job_id": "b", "date": "2026-11-08", "player": pl, "result": "loss"}])
+    a, b = r["matches"]
+    check(b["result"] == "loss" and b["result_from"] == "player" and a["result"] is None,
+          "player's own result; no points stays blank")
+
+    def points(won, lost, **match):
+        pl = _pl(8, 4, 20)
+        pl["stats"] |= {"points_won": won, "points_lost": lost}
+        return progress.build([{"job_id": "d", "date": "2026-11-01", "player": pl, "match": match}])["matches"][0]
+    check(points(12, 8)["result"] == "win" and points(12, 8)["result_from"] == "points" and points(8, 12)["result"] == "loss",
+          "clearly more points won = win")
+    check(points(22, 18)["result"] is None and points(10, 10)["result"] is None, "close in points: the player says who won")
+    check(points(5, 2)["result"] is None and points(30, 10, partial=True)["result"] is None, "a few points or half a video say nothing")
     check(r["strengths"][0]["title"] == "Winners", "what went well = latest report's strengths")
     ts = progress.team_strengths([{"name": "A", "strengths": r["strengths"]}, {"name": "B", "strengths": r["strengths"]}])
     check(ts[0]["players"] == ["A", "B"], "team strengths pooled by player count")
@@ -189,7 +183,9 @@ def test_progress():
     one = progress.build([{"job_id": "a", "date": "2026-11-01", "player": _pl(8, 4, 20)}])
     check(one["weaknesses"][0]["trend"] == "not enough yet", "one match: no trend claimed")
     check(progress.build([])["focus"] is None, "no matches: no focus")
-    partial = {"job_id": "broken", "date": "2026-11-04", "match": {"partial": True}, "player": more}
+    ahead = _pl(8, 4, 20)
+    ahead["stats"] |= {"points_won": 12, "points_lost": 8}
+    partial = {"job_id": "broken", "date": "2026-11-04", "match": {"partial": True}, "player": ahead}
     summary = progress.build([partial])
     latest = summary["matches"][0]
     check(latest["partial"] and not latest["enough"] and not latest["result"] and not latest["top_fix"]

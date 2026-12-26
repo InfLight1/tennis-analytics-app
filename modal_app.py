@@ -536,8 +536,7 @@ def run_cpu_pipeline_remote(job_id: str):
         end_swaps = None
     outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE,
                                                 end_swaps=end_swaps)
-    per_point_df, score_summary = scoring.score_match_near_far(outcomes_df, end_swaps)
-    print(f"[job {job_id}] Pass 2 scoring summary: {score_summary}")
+    per_point_df = scoring.by_player(outcomes_df, end_swaps)
 
     rally_stable_labels = {
         int(row.rally_id): {"near": row.near_player, "far": row.far_player}
@@ -620,7 +619,6 @@ def run_cpu_pipeline_remote(job_id: str):
         "report_json_path": p["report_json_path"],
         "report_summary_path": p["report_summary_path"],
         "pass1_resolved": f"{n_resolved}/{n_total}",
-        "pass2_scoring_summary": score_summary,
         "shot_type_summary": shot_type_summary,
     }
 

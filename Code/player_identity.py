@@ -342,7 +342,7 @@ def relabel_outcomes_to_near_far(outcomes_df, labels):
     that exact track_id string appears in it. Anything else (already
     None/'unknown', or a track_id from an unresolved rally, or a stray
     3rd track_id that isn't one of this rally's mapped 2) passes through
-    unchanged -- scoring.py's score_match_near_far() treats anything
+    unchanged -- scoring.py's by_player() treats anything
     that isn't literally 'near'/'far' as unresolved for that rally and
     doesn't guess.
 

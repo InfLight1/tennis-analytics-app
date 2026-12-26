@@ -224,9 +224,8 @@ function matchCard(m) {
     : `<span class="muted">Result?</span><button class="chip" type="button" data-result="win" data-job="${esc(m.job_id)}">Won</button>
        <button class="chip" type="button" data-result="loss" data-job="${esc(m.job_id)}">Lost</button>`;
   const score = m.points_won != null ? `<span class="sc board-num">${m.points_won}–${m.points_lost}</span>` : "";
-  const sets = m.sets && m.sets.length ? ` · sets ${m.sets.map(esc).join(", ")}` : "";
   return `<li class="tile match tone-hard"><span class="who"><a href="${Site.reportUrl(m.job_id)}">${vs(m)}</a><span class="muted">${fmtDate(m.date)}</span></span>
-    ${score}<span class="muted">points${sets}</span>${m.top_fix ? `<span class="muted">#1 fix: ${esc(you(m.top_fix.title))}</span>` : ""}
+    ${score}<span class="muted">points</span>${m.top_fix ? `<span class="muted">#1 fix: ${esc(you(m.top_fix.title))}</span>` : ""}
     <span class="tags">${tag}</span></li>`;
 }
 
@@ -328,7 +327,7 @@ async function showProgress() {
   $("rest").innerHTML = waitingHtml(p.waiting) + restHtml(p, latest);
   if (location.hash === "#matches") $("matches")?.scrollIntoView();
 }
-// Win/Loss: set from the score or points; the player can change it (videos often stop before the match ends).
+// Win/Loss: set when one player won clearly more points; otherwise the player taps it, and can always change it.
 $("rest").addEventListener("click", async (e) => {
   const b = e.target.closest("[data-result]");
   if (!b) return;

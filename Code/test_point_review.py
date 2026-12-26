@@ -91,7 +91,6 @@ class Scoring(unittest.TestCase):
         self.assertEqual(view["points"][0]["winner"], None)
         self.assertEqual(view["points"][1]["winner"], P2)
         self.assertEqual(view["points"][2]["near"], P2)
-        self.assertEqual(view["points"][2]["pts"], [0, 1])
         self.assertEqual(view["coverage"]["automatic_decided"], 1)
         removed = review.project(base, review.change(base, edits, 2, choice("no_point", None, None)))
         self.assertEqual(removed["coverage"]["possible_points"], 1)

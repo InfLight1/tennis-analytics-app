@@ -52,7 +52,7 @@ TOP_N = 3
 RETURN_SHOTS = 2            # a point the receiver lost within this many shots ended on the return
 OUT_OF_REACH_CM = 300.0     # a ball passing this far from the player's last contact is lost twice as often as a closer one
 SPOT_KNOWN_CM = 200.0       # a landing spot less certain than this (one sigma) can't tell how far away the ball was
-FIXES = 2                   # version of the fix list; a saved report made with an older one is counted again (point_review)
+FIXES = 3                   # version of the counting; a saved report made with an older one is counted again (point_review)
 OUT_OF = {"double_faults": "service points", "serve_points": "service points", "missed_returns": "return points",
           "return_points": "return points", "first_serve_pct": "first serves", "rally_short": "short points",
           "rally_long": "long rallies"}      # what a pattern is counted out of, when not all points lost or won
@@ -136,7 +136,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     seen = rally_outcomes.as_seen(events, fps or config.TRACKER_FRAME_RATE, end_swaps)
     seen["beaten_by"] = seen["rally_id"].map(_beaten_by(events, config.MATCH_TYPE == "doubles"))
     outcomes = score_reader.correct(seen) if "point" in seen else seen
-    per_point, score = scoring.score_match_near_far(outcomes, end_swaps)
+    per_point = scoring.by_player(outcomes, end_swaps)
     side_maps = _player_maps(per_point)
     hits = events[events["event_type"] == "hit"]
     depths = _hitter_depths(events, match_df, side_maps)
@@ -154,7 +154,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
                 "net_share_pct": None if not len(d) else _pct(int((d < -(NET_X - SERVICE_LINE)).sum()), len(d)),
             },
         }
-    result = _summarize(outcomes, per_point, score, tracking, names or {}, fps)
+    result = _summarize(outcomes, per_point, tracking, names or {}, fps)
     if fps:
         # Store only the inputs needed to rescore: the calls as seen, before the score corrected any, and the original end
         # assignments. Changing a call must not swap the players on later clips.
@@ -169,7 +169,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
     return result
 
 
-def _summarize(outcomes, per_point, score, tracking, names, fps):
+def _summarize(outcomes, per_point, tracking, names, fps):
     """One computation for original and reviewed reports. Tracking measurements stay fixed."""
     side_maps = _player_maps(per_point)
     by_rally = outcomes.set_index("rally_id")
@@ -177,8 +177,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
 
     # ---- one row per rally, in player terms --------------------------------
     rows = []
-    scored = set(per_point.loc[per_point.scored, "rally_id"])
-    after_match = {r.rally_id for r in per_point.itertuples() if "post_match_rally_ignored" in r.events}
+    scored = set(per_point.loc[per_point.point_winner.notna(), "rally_id"])
     for o in outcomes.itertuples():
         rid = int(o.rally_id)
         m = side_maps.get(rid, {})
@@ -203,9 +202,6 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         })
     R = pd.DataFrame(rows)
     reviewed = R[R.manual != ""]
-    if after_match:
-        R = R[~R.rally_id.isin(after_match)]
-        outcomes = outcomes[~outcomes.rally_id.isin(after_match)]
     points = R[R["winner"].isin(PLAYERS) & R["loser"].isin(PLAYERS)].copy()
     first_faults = R[R["reason"] == "first_serve_fault"]
     unconfirmed = R[R["reason"] == "serve_fault_unconfirmed"]
@@ -353,7 +349,6 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
     unresolved = candidates[~candidates.index.isin(points.index)]
     coverage = {
         "rallies_detected": int(len(rows)),
-        "after_match": len(after_match),
         "possible_points": len(candidates),
         "points_decided": int(decided),
         "first_serve_faults": int(len(first_faults)),
@@ -374,14 +369,7 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
         until = coverage["practice_s"] = int(practice.end_frame.max() / fps)
         coverage["notes"].append(f"The first {until // 60}:{until % 60:02d} look like practice and are not counted. "
                                  "If that is wrong, set the points under practice clips.")
-    if after_match:
-        coverage["notes"].append(f"Excluded {len(after_match)} sequences after the match ended.")
-    match = {
-        "score": {"sets_won": score.get("sets_won"), "completed_sets": score.get("completed_sets"),
-                  "match_winner": score.get("match_winner")},
-        "points_scored": int(score.get("rallies_scored", 0)),
-    }
-    out = {"fixes": FIXES, "match": match, "coverage": coverage, "players": players,
+    out = {"fixes": FIXES, "match": {"points_scored": int(decided)}, "coverage": coverage, "players": players,
             "min_sample": {"occurrences": MIN_OCCURRENCES, "chances": MIN_SAMPLE}}
     if fps:
         out["points"] = _points_timeline(per_point, side_maps, rally_start, rally_end, fps)
@@ -399,8 +387,6 @@ def _summarize(outcomes, per_point, score, tracking, names, fps):
                 clip.update(server=row.server if row.server in PLAYERS else None,
                             winner=row.winner if row.winner in PLAYERS else None,
                             ending=_ending(row))
-                if row.rally_id in after_match:
-                    clip["after_match"] = True
                 if row.practice and not row.manual:
                     clip["practice"] = True
             out["review"][group] = clips
@@ -457,7 +443,7 @@ def _clips(rows, fps):
 
 
 def _points_timeline(per_point, side_maps, rally_start, rally_end, fps):
-    """Every point in order with the score BEFORE it, for the video's scoreboard."""
+    """Every point in order, for the names and the points so far on the video."""
     out = []
     for r in per_point.sort_values("rally_id").itertuples():
         rid = int(r.rally_id)
@@ -465,7 +451,7 @@ def _points_timeline(per_point, side_maps, rally_start, rally_end, fps):
         out.append({"s": round(rally_start.get(rid, 0) / fps, 1), "e": round(rally_end.get(rid, 0) / fps, 1),
                     "server": r.server if r.server in PLAYERS else None,
                     "winner": r.point_winner if r.point_winner in PLAYERS else None,
-                    "near": m.get("near"), **r.before})
+                    "near": m.get("near")})
     return out
 
 

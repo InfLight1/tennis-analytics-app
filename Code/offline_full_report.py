@@ -86,7 +86,7 @@ def main():
             seen = camera_steady.steady(seen, *camera, fps, frame_w, a.frame_height, undo=True)
         swaps = player_appearance.rally_end_swaps(a.video, seen, resolved, on_court, fps)
     outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE, end_swaps=swaps)
-    per_point, summary = scoring.score_match_near_far(outcomes, swaps)
+    per_point = scoring.by_player(outcomes, swaps)
     stable_labels = {int(r.rally_id): {"near": r.near_player, "far": r.far_player} for r in per_point.itertuples()}
     stable = scoring.in_player_terms(resolved, stable_labels, ["player_side"])
     stable.to_csv(P["stable"], index=False)
@@ -101,7 +101,7 @@ def main():
     print("\n=== PIPELINE HEALTH ===")
     print(f"events from:       {'3D ball flights' if events is not None else 'the older 2D step'}")
     print(f"rally outcomes:    {outcomes['reason'].value_counts().to_dict()}")
-    print(f"points scored:     {summary.get('rallies_scored')}/{summary.get('total_rallies')}")
+    print(f"points scored:     {per_point.point_winner.notna().sum()}/{len(per_point)}")
     print(f"shot types:        {shot_type.shot_type_summary(classified)['counts']}")
     if a.gt:
         import evaluate_events

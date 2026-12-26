@@ -40,7 +40,7 @@ Using the app takes three steps, and the player only has to do the first two.
 Each player gets their own report, and it is built to be acted on right away:
 
 - **Your #1 fix**, then the **top 3 things to fix**, ranked by how many points each one cost.
-- A **tactic, habit and drill** for every fix, and **video clips of the points it cost**, with the score and the ball marked on screen.
+- A **tactic, habit and drill** for every fix, and **video clips of the points it cost**, with the points so far and the ball marked on screen.
 - What **went well**, how each point was lost or won, and first and second serve percentages.
 - **Share with your coach** or **Save as PDF**, so the report reaches the coach before a lesson.
 
@@ -106,8 +106,8 @@ To test the app, I labeled one full match by hand, point by point, and compared 
 - It picked the correct winner for **17 of 20 points (85%)**, and every winner it called was right. For the other 3 it called no winner rather than a wrong one.
 - 6 of those 20 were first serves the app had to work out were faults.
 - It named the right server for **every point it found**, which matters because the two-serve rule depends on knowing who is serving.
-- That is one match on one court. On two matches kept out of all tuning, on courts the app had never seen and scored against the on-screen scoreboard, it picked the right winner for **33 of 43 points in the day (77%)** and **53 of 70 in the evening (76%)**. It also knew which player was at which end for all 106 points it found there. I scored these matches more than once, because the first run and a code review exposed mistakes in the new score step that I then fixed. Those videos had the time between points edited out, so I put 10-second pauses back in before scoring; without them the app joins some points together and scores lower.
-- **Doubles is not reliable yet.** On four doubles matches kept out of all tuning, it found 96 of 177 points and picked the right winner for **53 of 177 (30%)**. When it named a winner, it was right 53 of 89 times (60%). These are short edited videos, so I put the pauses back and held the players still for 2 seconds before each clip. On a fifth match, tuned on the first half and scored on the second, it got 59 of 91 (65%). **Finding the missed doubles points is next.**
+- That is one match on one court. On two matches kept out of all tuning, on courts the app had never seen and scored against the on-screen scoreboard, it picked the right winner for **34 of 43 points in the day (79%)** and **49 of 70 in the evening (70%)**. It also knew which player was at which end for 108 of the 109 points it found there. I have scored these matches more than once, each time I changed the engine (last on December 26), and I only look at the totals. Those videos had the time between points edited out, so I put 10-second pauses back in before scoring; without them the app joins some points together and scores lower.
+- **Doubles is not reliable yet.** On four doubles matches kept out of all tuning, it found 135 of 186 points and picked the right winner for **84 of 186 (45%)**. When it named a winner, it was right 84 of 119 times (71%). These are short edited videos, so I put the pauses back and held the players still for 2 seconds before each clip. On a fifth match, tuned on the first half and scored on the second, it got 57 of 91 (63%).
 
 ## What I'm improving
 

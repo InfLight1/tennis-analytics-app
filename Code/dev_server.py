@@ -110,9 +110,8 @@ def seed(profile_path, watch=None):
         for w in pf["players"]["player_1"]["weaknesses"]:
             if w["id"] == "errors_net":
                 w["points"] = max(1, round(w["points"] * scale))
-        if i == 2:   # one finished match, so set scores and the app's win show
-            pf["match"]["score"] = {"sets_won": {"player_1": 2, "player_2": 0},
-                                    "completed_sets": [[6, 4], [6, 3]], "match_winner": "player_1"}
+        if i == 2:   # one clear lead, so the app's win shows
+            pf["players"]["player_1"]["stats"] |= {"points_won": 24, "points_lost": 12}
         d = Path(TMP) / job
         d.mkdir(parents=True, exist_ok=True)
         if i == 0 and watch:   # --watch: the first match gets a video for the report's player

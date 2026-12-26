@@ -7,7 +7,8 @@ possible course of the match and weighs it against all readings together (a hidd
 
 A point the app missed and a rally that was no point both cost something but are allowed. A tiebreak has its own order of
 serves and ends, but anybody can win its points, so their winners stay as they were read. Before a match players practise
-serves, again and again from one spot, and hit up: those are no points. A video without any games is left alone.
+serves, again and again from one spot, and hit up: those are no points. When no games fit (a drill, points to 21), only who
+served is corrected, and the winners stay as they were read.
 """
 import numpy as np
 import pandas as pd
@@ -35,6 +36,7 @@ LINED_UP, LINED_UP_HITTING = 0.75, 0.1    # somebody is seen lining up to serve:
 START_AT_LOVE = 0.7                   # a video that starts in play starts with a new game
 TIEBREAK = 0.03                       # a tiebreak follows this game (after 6-6, or instead of a last set)
 TIEBREAK_OVER = 0.15                  # ... and is over after this point, from the 7th on
+SERVES_ON, OTHER_SIDE = 0.75, 0.7     # without games: the same player serves the next point too, from the other side
 
 
 def _game(no_ad):
@@ -114,6 +116,20 @@ class _Board:
         self.start = start / start.sum()
 
 
+class _NoGames:
+    """The same for play without games: only who serves, from which side, and whether the players have swapped ends."""
+
+    def __init__(self):
+        self.states = [(near, deuce, z) for near in (True, False) for deuce in (True, False) for z in (False, True)]
+        self.near_serves, self.deuce, self.swapped = (np.array([s[k] for s in self.states]) for k in range(3))
+        self.loose, self.hitting = len(self.states), np.zeros(len(self.states), bool)
+        same = self.near_serves[:, None] == self.near_serves
+        side = np.where(self.deuce[:, None] != self.deuce, OTHER_SIDE, 1 - OTHER_SIDE)
+        ends = np.where(self.swapped[:, None] == self.swapped, SAME_ENDS, 1 - SAME_ENDS)
+        self.move = np.repeat((np.where(same, SERVES_ON * side, (1 - SERVES_ON) / 2) * ends)[None], 2, axis=0)
+        self.start = np.where(self.swapped, 0, 0.25)
+
+
 def _likelihoods(board, r):
     """(server wins, returner wins, no point) for one reading: how well it fits each state."""
     n = len(board.near_serves)
@@ -179,8 +195,7 @@ def _follow(board, readings):
         out.append(dict(near_won=(won[near_serves].sum() + lost[~near_serves].sum()) / games if games > 0 else 0.5,
                         no_point=no.sum() / whole, loose=state[loose:].sum(),
                         near_serves=play[near_serves].sum() / max(play.sum(), 1e-12),
-                        swapped=play[swapped].sum() / max(play.sum(), 1e-12),
-                        score=board.states[int(play.argmax())][3]))          # just a number in a tiebreak
+                        swapped=play[swapped].sum() / max(play.sum(), 1e-12)))
         b = (1 - extra) * (win * (board.move[0] @ back) + lose * (board.move[1] @ back)) + extra * none * back
         back = passed(b, r, back=True)
         back /= back.sum()
@@ -192,8 +207,9 @@ def _missed(rest):
     return MISSED if pd.isna(rest) else MISSED_SOON if rest < SOON_S else MISSED_LATE if rest > LATE_S else MISSED
 
 
-FORMATS = [dict(), dict(no_ad=True), dict(stay=True), dict(stay=True, no_ad=True), dict(stay=True, one_server=True)]
-UNUSUAL = dict(no_ad=3.0, stay=6.0, one_server=3.0)           # so much better (log) than a normal match it has to fit
+NO_GAMES = dict(no_games=True)
+FORMATS = [dict(), dict(no_ad=True), dict(stay=True), dict(stay=True, no_ad=True), dict(stay=True, one_server=True), NO_GAMES]
+UNUSUAL = dict(no_ad=3.0, stay=6.0, one_server=3.0, no_games=0.0)      # so much better (log) than a normal match it has to fit
 MIN_POINTS = 6                        # fewer say nothing about the score
 MIN_PRACTICE = 3                      # so many at the start that fit no game are practice
 NO_POINT = 0.7                        # a piece of play more likely than this to be no point is left out
@@ -206,11 +222,12 @@ _BOARDS = {}
 def read(readings):
     """readings: one dict per point in order, near_serves / deuce / swapped / near_won each True, False or None, and sure =
     how likely near_won is right. -> (one dict per reading: the chance that the near player won, that it was no point, ...,
-    score = (server's, returner's points) before it, the format of play that fits best)"""
+    the format of play that fits best)"""
     best = None
-    for k, how in enumerate(FORMATS):
+    for how in FORMATS:
+        k = tuple(how)
         if k not in _BOARDS:
-            _BOARDS[k] = _Board(**how)
+            _BOARDS[k] = _NoGames() if how == NO_GAMES else _Board(**how)
         total, out = _follow(_BOARDS[k], readings)
         total -= sum(UNUSUAL[x] for x in how)
         if best is None or total > best[0]:
@@ -265,9 +282,8 @@ def serve_out(events, rally_id):
 
 def correct(out):
     """Correct the outcome rows (with add_readings' columns) by the score: who won, who served, which calls are unsure. New
-    columns: chance, how likely the winner is right; server_points and returner_points, the score before the point; tiebreak,
-    whether it is part of one; no_ad, whether the point after deuce decides the game; swapped, where the outfits said nothing;
-    practice, played before the first game. Calls made by the players (column manual) stay as they are, and count as sure."""
+    columns: chance, how likely the winner is right; swapped, where the outfits said nothing; practice, played before the first
+    game. Calls made by the players (column manual) stay as they are, and count as sure."""
     manual = out["manual"] != "" if "manual" in out else pd.Series(False, index=out.index)
     decided = out[(out.point >= 0) & out.winner.isin(list(OTHER))].groupby("point").tail(1)
     if len(decided) < MIN_POINTS:
@@ -280,9 +296,7 @@ def correct(out):
                      doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), missed=_missed(getattr(r, "rest", np.nan)))
                 for r in decided.itertuples()]
     found, how = read(readings)
-    out = out.assign(chance=np.where(out.unsure, UNSURE, SURE), server_points=np.nan, returner_points=np.nan,
-                     tiebreak=False, no_ad=bool(how.get("no_ad")))
-    out["practice"] = False
+    out = out.assign(chance=np.where(out.unsure, UNSURE, SURE), practice=False)
     may_drop = ("rest" in out) & ~out.point.isin(out.point[manual])      # a report saved without `rest` keeps what it counted
     before = sum(f["loose"] > 0.5 for f in found)               # points before the first game: no score to correct them with
     if before >= MIN_PRACTICE and len(found) - before >= MIN_POINTS:
@@ -295,13 +309,9 @@ def correct(out):
             dropped += 1
             out.loc[whole, list(LEFT_OUT)] = list(LEFT_OUT.values())
             continue
-        server = "near" if f["near_serves"] > 0.5 else "far"
-        if not isinstance(f["score"], tuple):
-            out.loc[last, "tiebreak"] = True
-        elif not (manual[last] and out.server[last] != server):
-            out.loc[last, ["server_points", "returner_points"]] = f["score"]
         if manual[last]:
             continue
+        server = "near" if f["near_serves"] > 0.5 else "far"
         winner = "near" if f["near_won"] > 0.5 else "far"
         out.loc[whole & ~manual, "server"] = server
         if winner != out.winner[last]:            # so the last shot was misread: not a miss but a winner, or the other way round

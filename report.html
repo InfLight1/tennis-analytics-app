@@ -195,14 +195,14 @@ p { margin: 0; text-wrap: pretty; }
 #watch:fullscreen .w-bar, #watch.w-full .w-bar { background: var(--surface); padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
 #watch:fullscreen .w-score, #watch.w-full .w-score { left: 16px; top: max(16px, env(safe-area-inset-top)); font-size: 16px; }
 #wBall { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-/* scoreboard over the video: names, finished sets, games, points; dot = server */
+/* over the video: who is where and the points each has won so far; dot = server */
 .w-score { position: absolute; left: 8px; top: 8px; pointer-events: none; border-collapse: collapse; border-radius: 6px; overflow: hidden;
   background: rgba(8, 18, 12, 0.84); color: #fff; font: 600 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
 .w-score td { padding: 4px 6px; text-align: center; }
 .w-score td.nm { text-align: left; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .w-score td.sv::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: #E9FF4D; vertical-align: 1px; }
-.w-score td.set { color: rgba(255, 255, 255, 0.7); }
 .w-score .end { margin-left: 5px; font-weight: 500; font-size: 10px; color: rgba(255, 255, 255, 0.65); }
+.w-score th { padding: 4px 6px 0; text-align: right; font-weight: 500; font-size: 10px; color: rgba(255, 255, 255, 0.65); }
 .w-score td.pt { min-width: 2.2em; background: rgba(255, 255, 255, 0.14); color: #E9FF4D; }
 .w-bar { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4); }
 .w-title { flex: 1; min-width: 0; font-weight: 650; font-size: var(--text-sm); }
@@ -579,7 +579,7 @@ body.watching .end{height:var(--space-6)}
     <video id="wVideo" playsinline controls controlslist="nofullscreen nodownload" disablepictureinpicture preload="metadata"></video>
     <canvas id="wBall" aria-hidden="true"></canvas>
     <div class="w-next hidden" id="wNextCue" role="status">Next point</div>
-    <table class="w-score hidden" id="wScore" title="The score as the app counted it. A missed point shifts it."></table>
+    <table class="w-score hidden" id="wScore"></table>
   </div>
   <div class="w-msg hidden" id="wMsg" role="status"></div>
   <div class="w-bar">
@@ -757,16 +757,10 @@ function stackedBar(parts, total, verb, palette) {
     <ul class="legend">${legend}<li class="total">Total points ${verb}<span class="n">${total}</span></li></ul>`;
 }
 
-// In doubles too many calls are still wrong for the count of points, games and sets to hold.
-const showsScore = () => profile.match?.type !== "doubles";
-
-// The match in one line: points won, sets when the app counted them, video length.
+// The match in one line: points won, video length. No games or sets: one misread point shifts everything after it.
 function matchLine(P, ids) {
-  const m = profile.match || {}, sc = m.score || {};
+  const m = profile.match || {};
   const bits = [`Points won <b>${P[ids[0]].stats.points_won}–${P[ids[1]].stats.points_won}</b>`];
-  const sets = (sc.completed_sets || []).map((s) => s.join("-")).join(", ");   // [player_1 games, player_2 games]
-  if (sets && showsScore()) bits.push(`Sets by the app’s count <b>${esc(sets)}</b>`);
-  if (showsScore() && !m.partial && sc.match_winner && P[sc.match_winner]) bits.push(`<b>${esc(P[sc.match_winner].name)}</b> won`);
   if (m.length_s) bits.push(`<b>${Math.max(1, Math.round(m.length_s / 60))} min</b> of video`);
   const c = DATA.coverage, found = possiblePoints(c);
   if (m.partial) bits.unshift("<b>Partial recording</b>");
@@ -851,7 +845,6 @@ function reviewButtons() {
     <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div></details>` : "";
 }
 function describeCall(row) {
-  if (row.after_match) return "After match end · excluded";
   if (row.practice) return "Practice · not counted";
   const result = ENDINGS[row.ending] || "Unconfirmed";
   const winner = DATA.players[row.winner]?.name;
@@ -1017,14 +1010,13 @@ function sureHtml(idp) {
   const details = [
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
     m.cut_minutes && `The video is longer than ${Number(m.cut_minutes)} minutes. This report covers the first ${Number(m.cut_minutes)}.`,
-    m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed almost half of the points and named the right winner for 53 of 177 (30%). When it did name a winner, it was right 53 of 89 times (60%). Take this report as a rough guide.",
+    m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed about a quarter of the points and named the right winner for 84 of 186 (45%). When it did name a winner, it was right 84 of 119 times (71%). Take this report as a rough guide.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). The clips under each fix show what it saw."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 34 of 43 points in the day (79%) and 49 of 70 in the evening (70%). The clips under each fix show what it saw."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>
     ${c.automatic_possible != null ? `<p>Before review, the app called ${c.automatic_decided} of ${c.automatic_possible} possible points. ${profile.review.reviewed.length} clip${profile.review.reviewed.length === 1 ? "" : "s"} reviewed. Shot counts and positions are still estimates.</p>` : ""}
-    ${c.after_match ? `<p>Excluded ${c.after_match} clip${c.after_match === 1 ? "" : "s"} after the recorded match ended.</p>` : ""}
     ${idp ? "" : reviewButtons()}
     ${details.map(text => `<p>${esc(text)}</p>`).join("")}
     <p>On one match labeled by hand, it named the right winner for 17 of 20 points (85%); 6 of those were first-serve faults it had to work out. Accuracy for this match is unknown.</p>
@@ -1504,25 +1496,18 @@ document.addEventListener("click", (e) => {
   if (b) watchOpen(b.dataset.w, +b.dataset.i);
 });
 
-// Scoreboard: the score before the point being shown (after it, once it's over). Doubles: only who is where and who serves.
-const POINT_WORDS = ["0", "15", "30", "40"];
-function pointWords(a, b, tb) {
-  if (tb) return [String(a), String(b)];
-  if (a >= 3 && b >= 3) return a === b ? ["40", "40"] : a > b ? ["AD", "40"] : ["40", "AD"];
-  return [POINT_WORDS[Math.min(a, 3)], POINT_WORDS[Math.min(b, 3)]];
-}
+// Over the video: who is where, who serves, and the points each player has won so far.
 function drawScore(t) {
   const pts = profile.points || [], box = $("wScore");
   let i = -1;
   for (let k = 0; k < pts.length && pts[k].s <= t + 0.5; k++) i = k;
   if (i < 0 || !DATA) { box.classList.add("hidden"); return; }
-  const now = t > pts[i].e + 0.5 && pts[i + 1] ? pts[i + 1] : pts[i];
-  const ids = ["player_1", "player_2"], words = pointWords(now.pts[0], now.pts[1], now.tb);
-  const key = JSON.stringify([now, words]);
+  const over = t > pts[i].e + 0.5, now = over && pts[i + 1] ? pts[i + 1] : pts[i], done = pts.slice(0, over ? i + 1 : i);
+  const ids = ["player_1", "player_2"], won = ids.map((id) => done.filter((p) => p.winner === id).length);
+  const key = JSON.stringify([now, won]);
   if (box.dataset.key === key) return;
   box.dataset.key = key;
-  box.innerHTML = "<tbody>" + ids.map((id, r) => `<tr><td class="nm${now.server === id ? " sv" : ""}">${esc(DATA.players[id]?.name || id)}${now.near ? `<span class="end">${now.near === id ? "near" : "far"}</span>` : ""}</td>${
-    showsScore() ? now.sets.map((g) => `<td class="set">${g[r]}</td>`).join("") + `<td>${now.games[r]}</td><td class="pt">${words[r]}</td>` : ""}</tr>`).join("") + "</tbody>";
+  box.innerHTML = `<thead><tr><th colspan="2">Points won</th></tr></thead><tbody>` + ids.map((id, r) => `<tr><td class="nm${now.server === id ? " sv" : ""}">${esc(DATA.players[id]?.name || id)}${now.near ? `<span class="end">${now.near === id ? "near" : "far"}</span>` : ""}</td><td class="pt">${won[r]}</td></tr>`).join("") + "</tbody>";
   box.classList.remove("hidden");
 }
 

@@ -5,7 +5,6 @@ import numpy as np
 import pandas as pd
 
 import score_reader
-import scoring
 
 TIEBREAK_SERVES = [True, False, False, True, True, False, True, False, False, True, True, False]      # near end, 12 points
 GAMES = "SSSS RSRRSR SSRSS SRSRSS RRSSRR SSSRS".split()      # S: the server wins the point, R: the returner
@@ -101,6 +100,16 @@ class Score(unittest.TestCase):
                     for _ in range(60)])
         self.assertGreaterEqual((score_reader.correct(out).winner == out.winner).mean(), 0.95)
 
+    def test_a_drill_without_games_keeps_every_call_and_server(self):
+        """Points to 21, two serves each: no games fit."""
+        rng = np.random.default_rng(5)
+        points = [dict(near_serves=k // 2 % 2 == 0, deuce=k % 2 == 0, swapped=False, near_won=bool(rng.random() < 0.5)) for k in range(40)]
+        out = seen(points)
+        self.assertEqual(score_reader.read([dict(p, sure=score_reader.SURE) for p in points])[1], score_reader.NO_GAMES)
+        fixed = score_reader.correct(out)
+        self.assertEqual(fixed.winner.tolist(), out.winner.tolist())
+        self.assertEqual(fixed.server.tolist(), out.server.tolist())
+
     def test_practice_serves_before_a_match_are_no_points(self):
         """Seven from one spot, then seven from another, as the players warm up."""
         spots = [(True, True)] * 7 + [(False, False)] * 7
@@ -110,7 +119,6 @@ class Score(unittest.TestCase):
         self.assertEqual(set(fixed.reason[:14]), {"between_points"})
         self.assertTrue(fixed.winner[:14].isna().all())
         self.assertEqual((fixed.winner[14:] == "near").tolist(), [p["near_won"] for p in points])
-        self.assertEqual(fixed.server_points.iloc[14], 0)
         self.assertEqual(fixed.practice.sum(), 14)
 
     def test_hitting_before_a_match_is_no_match(self):
@@ -173,7 +181,6 @@ class Score(unittest.TestCase):
         fixed = score_reader.correct(seen(points))
         self.assertEqual((fixed.server == "near").tolist(), [p["near_serves"] for p in points])
         self.assertEqual((fixed.winner == "near").tolist(), [p["near_won"] for p in points])
-        self.assertEqual(fixed.tiebreak.tolist(), [False] * 48 + [True] * 12)
 
     def test_side_of_the_serve_without_a_line_up(self):
         """No serve formation was seen, so the side comes from where the serve was hit, or from a later piece's line-up."""
@@ -186,42 +193,6 @@ class Score(unittest.TestCase):
     def test_a_few_points_say_nothing(self):
         out = seen(match()[:5])
         self.assertIs(score_reader.correct(out), out)
-
-
-class Scoreboard(unittest.TestCase):
-    """GAMES in turn, player_1 serving first: hold, break, hold, hold, break, so 3-2 before the last game."""
-
-    def board(self, points, **changed):
-        """changed: {column: {row: value}}, set by the players."""
-        out = seen(points)
-        for column, values in changed.items():
-            out["manual"] = ["net" if k in values else "" for k in out.index]
-            out.loc[list(values), column] = list(values.values())
-        rows, _ = scoring.score_match_near_far(score_reader.correct(out), None)
-        return rows.before.tolist()
-
-    def test_a_server_set_by_the_players_does_not_turn_the_score_around(self):
-        self.assertEqual([b["pts"] for b in self.board(match(), server={2: "far"})[:5]], [[0, 0], [1, 0], [2, 0], [3, 0], [0, 0]])
-
-    def test_a_tiebreak_starts_even_if_the_point_before_it_was_missed(self):
-        points = match_with_a_tiebreak()
-        before = self.board(points[:47] + points[48:])[47:]
-        self.assertEqual(before[0], {"pts": [0, 0], "games": [6, 6], "sets": [], "tb": True})
-        self.assertEqual(sum(before[-1]["pts"]), 11)
-
-    def test_points_before_the_first_game_are_no_game(self):
-        rows = seen(match()[:2]).assign(server_points=[np.nan, 0], returner_points=[np.nan, 0], no_ad=False)
-        before = scoring.score_match_near_far(rows, None)[0].before.tolist()
-        self.assertEqual((before[1]["games"], before[1]["pts"]), ([0, 0], [0, 0]))
-
-    def test_deuce_games_and_missed_points(self):
-        points = match()
-        whole = self.board(points)
-        self.assertEqual([b["pts"] for b in whole[:5]], [[0, 0], [1, 0], [2, 0], [3, 0], [0, 0]])
-        self.assertEqual(whole[-1]["games"], [3, 2])
-        # The app never saw one point in the middle and one that ended a game: everything after them still has the right score.
-        kept = [k for k in range(len(points)) if k not in (6, 14)]
-        self.assertEqual(self.board([points[k] for k in kept])[-8:], whole[-8:])
 
 
 if __name__ == "__main__":

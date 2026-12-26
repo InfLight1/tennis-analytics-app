@@ -93,18 +93,18 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(result["points"][0]["winner"])
         self.assertEqual(result["match"]["points_scored"], 0)
 
-    def test_extra_play_after_match_cannot_change_player_totals(self):
+    def test_a_long_one_sided_match_counts_every_point(self):
+        """Two sets of 6-0 are 48 points: the app does not guess that the match is over then."""
         rows = []
         for i in range(1, 50):
             rows.extend([ev(i, i*300, "hit", "near", 100, 200),
                          ev(i, i*300+25, "hit", "far", 2200, 200),
                          ev(i, i*300+45, "net", None, 1188)])
         result = report(rows, end_swaps={})
-        self.assertEqual(result["match"]["points_scored"], 48)
-        self.assertEqual(result["coverage"]["points_decided"], 48)
-        self.assertEqual(result["players"]["player_1"]["stats"]["points_won"], 48)
-        self.assertEqual(result["players"]["player_1"]["stats"]["serve"]["first_serves"], 48)
-        self.assertEqual(result["coverage"]["after_match"], 1)
+        self.assertEqual(result["match"]["points_scored"], 49)
+        self.assertEqual(result["coverage"]["points_decided"], 49)
+        self.assertEqual(result["players"]["player_1"]["stats"]["points_won"], 49)
+        self.assertEqual(result["players"]["player_1"]["stats"]["serve"]["first_serves"], 49)
         self.assertFalse(result["review"]["uncalled"])
 
     def test_two_net_detections_cannot_cost_a_point_in_one_second(self):

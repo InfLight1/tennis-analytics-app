@@ -113,10 +113,10 @@ def project(base, edits, recount=True):
         # double fault standing. Explicit decisions always take precedence.
         outcomes = rally_outcomes.mark_first_serve_faults(outcomes, fps=basis["fps"])
     swaps = {int(k): v == "player_2" for k, v in near.items()}
-    per_point, score = scoring.score_match_near_far(outcomes, swaps)
+    per_point = scoring.by_player(outcomes, swaps)
     tracking = {p: base["players"][p]["stats"] for p in PLAYERS}
     names = {p: base["players"][p]["name"] for p in PLAYERS}
-    result = player_profile._summarize(outcomes, per_point, score, tracking, names, basis["fps"])
+    result = player_profile._summarize(outcomes, per_point, tracking, names, basis["fps"])
     result["match"] = {**base["match"], **result["match"]}
     if base["match"].get("partial"):
         result["coverage"]["notes"].insert(0, "Only the readable portion of this recording is included.")

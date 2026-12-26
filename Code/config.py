@@ -287,25 +287,6 @@ COURT_GRID_COLS = 4
 RALLY_LENGTH_SHORT_MAX_HITS = 4
 RALLY_LENGTH_LONG_MIN_HITS = 9
 
-# ── Match scoring (scoring.py) ────────────────────────────────────────────
-# Standard singles rules. Both open-question items from PROJECT.md §10 are
-# resolved as configurable, not hard-coded — defaults below, both directions
-# supported.
-NO_AD_SCORING = True             # default: sudden-death at 3-3 (no deuce/ad). False = standard ad scoring.
-GAMES_TO_WIN_SET = 6
-TIEBREAK_AT_GAMES = 6            # games-games score that triggers a set tiebreak
-TIEBREAK_POINTS_TO_WIN = 7       # standard set tiebreak length
-TIEBREAK_WIN_BY = 2
-SETS_TO_WIN_MATCH = 2            # 2 = best-of-3 (default), 3 = best-of-5
-
-# If True, the deciding set (the set that would end the match) uses a
-# longer match-tiebreak instead of a standard set tiebreak at 6-6. Default
-# False: every set, including the deciding one, uses a standard
-# TIEBREAK_POINTS_TO_WIN-point tiebreak. Only read when MATCH_TIEBREAK_FINAL_SET
-# is True.
-MATCH_TIEBREAK_FINAL_SET = False
-MATCH_TIEBREAK_POINTS_TO_WIN = 10
-
 # ── Shot-type classification (shot_type.py) ───────────────────────────────
 # Volley/groundstroke split by distance from net. Derived from existing
 # court geometry (net-to-service-line distance) rather than an unrelated
