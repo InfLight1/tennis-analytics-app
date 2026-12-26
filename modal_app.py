@@ -124,6 +124,7 @@ def _job_paths(job_id: str) -> dict:
         "video_path": f"{d}/input/video.mp4",
         "matrix_path": f"{d}/perspective_matrix.npy",
         "birdeye_check_path": f"{d}/birdeye_check.jpg",
+        "even_path": f"{d}/input/even",           # there once the pictures of the video are evenly spaced (to_pipeline_fps_remote)
         "camera_path": f"{d}/camera_path.json",   # how the phone moved after the court was marked (camera_steady.py)
         "raw_csv_path": f"{d}/raw_detection.csv",
         # NEW -- post-stitch ball candidate dump (every point considered,
@@ -759,7 +760,7 @@ def to_pipeline_fps_remote(job_id: str):
     import time
     import cv2
     volume.reload()
-    path = _job_paths(job_id)["video_path"]
+    path, even_path = (_job_paths(job_id)[k] for k in ("video_path", "even_path"))
     cap = cv2.VideoCapture(path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 0
     seconds = cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps if fps else 0
@@ -767,19 +768,24 @@ def to_pipeline_fps_remote(job_id: str):
     if "/root/Code" not in sys.path:
         sys.path.insert(0, "/root/Code")
     import frame_copies
-    if fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN and not frame_copies.loses_time(path, seconds):
+    if os.path.exists(even_path):      # made even by an earlier try: this time its filled gaps would pass for copies
+        return fps
+    times = frame_copies.picture_times(path)
+    slow = fps <= PIPELINE_FPS + PIPELINE_FPS_MARGIN
+    if slow and not frame_copies.loses_time(times, fps):
         copy_every = frame_copies.copy_spacing(path, seconds)
         if not copy_every:
             return fps
         video_filter, new_fps = f"decimate=cycle={copy_every}", fps * (copy_every - 1) / copy_every
     else:
-        times = frame_copies.picture_times(path)
-        video_filter, new_fps = frame_copies.even_thinning(frame_copies.frame_rate(times) or fps, PIPELINE_FPS, min(times, default=0.0))
+        rate = PIPELINE_FPS if slow else frame_copies.frame_rate(times) or fps
+        video_filter, new_fps = frame_copies.even_thinning(rate, PIPELINE_FPS, min(times, default=0.0))
     started, tmp = time.time(), f"{path}.30fps.mp4"
     r = subprocess.run(to_pipeline_fps_args(path, tmp, video_filter), capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(tmp):
         raise RuntimeError(f"couldn't convert the {fps:.0f} fps video to {new_fps:.0f} fps: {r.stderr.strip()[-300:]}")
     os.replace(tmp, path)
+    open(even_path, "w").close()
     volume.commit()
     print(f"[job {job_id}] {fps:.0f} fps video rewritten at {new_fps:.0f} fps in {time.time() - started:.0f} s")
     return new_fps

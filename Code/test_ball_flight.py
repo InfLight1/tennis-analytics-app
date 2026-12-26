@@ -393,6 +393,19 @@ class FrameCopies(unittest.TestCase):
         steps[4::5] = 0.3
         self.assertEqual(frame_copies.spacing(steps), 5)
 
+    def test_spacing_that_wobbles(self):
+        """24 pictures a second saved as 30, as in a real phone video: one copy in five, but not every fifth."""
+        steps = np.random.default_rng(0).uniform(3, 4, 149)
+        steps[np.cumsum([4, 5, 4, 6, 4, 6, 4, 5, 6, 4, 6, 5, 4, 6, 5, 4, 6, 4, 6, 5, 4, 6, 5, 4, 6, 4, 6, 5])] = 0.3
+        self.assertEqual(frame_copies.spacing(steps), 5)
+
+    def test_rare_copies_stay(self):
+        """ffmpeg can take out one picture in 2 to 6. One in 7 or 10 must not pass for one in 6."""
+        for n in (7, 10):
+            steps = np.random.default_rng(0).uniform(3, 4, 149)
+            steps[n - 1::n] = 0.3
+            self.assertIsNone(frame_copies.spacing(steps), n)
+
 
 if __name__ == "__main__":
     unittest.main()

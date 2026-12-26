@@ -2,6 +2,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -59,15 +60,38 @@ class KeepEvenlySpacedPictures(unittest.TestCase):
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc=s=64x36:r=30:d={seconds}", "-vf",
                                 f"setpts={times}", "-fps_mode", "passthrough", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "2",
                                 "-video_track_timescale", "600", str(src)], check=True)
+            def loses_time(video, fps=30):
+                return frame_copies.loses_time(frame_copies.picture_times(video), fps)
+
             film("PTS", 100)
-            self.assertFalse(frame_copies.loses_time(src, 100))
+            self.assertFalse(loses_time(src))
             film("'if(lt(N,1500),N/30,50+(N-1500)/24)/TB'", 100)                    # 30 pictures a second, then 24
-            self.assertTrue(frame_copies.loses_time(src, 112))
+            self.assertTrue(loses_time(src))
             subprocess.run(["ffmpeg", "-v", "error", "-i", str(src), "-vf", frame_copies.even_thinning(30, 30)[0], str(new)], check=True)
-            self.assertFalse(frame_copies.loses_time(new, 112))
-            self.assertAlmostEqual(frame_copies.picture_times(new, 200)[-1], 112.5, delta=0.2)
+            self.assertFalse(loses_time(new))
+            self.assertAlmostEqual(frame_copies.picture_times(new)[-1], 112.5, delta=0.2)
             film("'(N+3*gte(N,1000))/30/TB'", 100)                                  # three pictures lost at once
-            self.assertTrue(frame_copies.loses_time(src, 100))
+            self.assertTrue(loses_time(src))
+            film("'(N+gte(N,900)+gte(N,1800)+gte(N,2700))/30/TB'", 100)             # one now and then
+            self.assertTrue(loses_time(src))
+            self.assertFalse(frame_copies.loses_time([], 30))
+
+    def test_the_app_puts_an_evening_video_on_an_even_clock_once(self):
+        import dev_server
+        app = dev_server.modal_app
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "JOBS_DIR", d):
+            for job, times in (("dusk", "if(lt(N,90),N,1.25*N-22.5)"), ("day", "N")):      # 30 pictures a second, then 24
+                video = Path(app._job_paths(job)["video_path"])
+                video.parent.mkdir(parents=True)
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=6", "-vf",
+                                f"settb=1/3000,setpts='round(100*({times}))'", "-fps_mode", "passthrough", "-enc_time_base", "1/3000",
+                                "-c:v", "libx264", str(video)], check=True)
+                uploaded, tries = video.read_bytes(), []
+                for _ in range(2):                    # tried again: the filled gaps must not be taken for copies
+                    self.assertAlmostEqual(app.to_pipeline_fps_remote.local(job), 30, delta=0.1)
+                    tries.append(video.read_bytes())
+                self.assertEqual(tries[0] != uploaded, job == "dusk")
+                self.assertEqual(*tries)
 
     def test_rate_with_dropped_pictures(self):
         t = np.delete(np.arange(600) / 60, [50, 51, 200, 333])

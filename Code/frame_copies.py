@@ -18,9 +18,10 @@ RATES = [Fraction(n, d) for n in (24000, 30000, 48000, 60000, 120000, 240000) fo
 
 
 def frame_rate(times):
-    """The rate a video was filmed at, from its picture times (s): not thrown off by dropped pictures, or by times
-    rounded to the millisecond."""
-    gaps = np.diff(np.unique(np.asarray(times, float)))
+    """The rate a video was filmed at, from the picture times (s) of its first minute: not thrown off by dropped pictures,
+    or by times rounded to the millisecond."""
+    t = np.unique(np.asarray(times, float))
+    gaps = np.diff(t[t < t[0] + 60]) if len(t) else t
     if len(gaps) < 10:
         return None
     usual = np.median(gaps)
@@ -29,23 +30,16 @@ def frame_rate(times):
     return known if abs(float(known) * usual - 1) < 5e-4 else Fraction(1 / usual).limit_denominator(1001)
 
 
-def picture_times(video, seconds=60, start=""):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{start}%+{seconds}",
-                          "-show_entries", "packet=pts_time", "-of", "csv=p=0", str(video)], capture_output=True, text=True).stdout
+def picture_times(video):
+    """When its pictures are shown (s), in the order they are stored. 6 GB took 8 s."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+                          str(video)], capture_output=True, text=True).stdout
     return [float(x) for x in out.replace(",", " ").split() if x != "N/A"]
 
 
-def loses_time(video, seconds):
-    """Do the pictures drift off an even clock? Then counting them tells the wrong time. Looks at half a minute in five places."""
-    rates = []
-    for q in (0.0, 0.25, 0.5, 0.75, 0.95):
-        t = np.unique(picture_times(video, 30, f"{q * seconds:.2f}" if q else ""))[:-8]      # the last ones come out of order
-        rate = frame_rate(t)
-        if rate:
-            rates.append(float(rate))
-            if np.ptp(t * rates[-1] - np.arange(len(t))) > MAX_DRIFT:
-                return True
-    return bool(rates) and max(rates) > 1.01 * min(rates)
+def loses_time(times, fps):
+    """Do the pictures drift off an even clock of fps? Then counting them tells the wrong time. times: all of picture_times."""
+    return bool(len(times) and np.ptp(np.sort(times) * fps - np.arange(len(times))) > MAX_DRIFT)
 
 
 def even_thinning(rate, wanted, start=0.0):
@@ -68,16 +62,18 @@ def picture_steps(video, start):
 
 
 def spacing(steps):
-    """Every how many frames a copy comes, or None. Copies change far less than their neighbours, at a steady spacing."""
+    """Every how many frames a copy comes, or None. Copies change far less than their neighbours. A saved video spaces them
+    a little unevenly (4, 6, 5 apart), so the answer is the n with exactly one copy in most stretches of n pictures: that is
+    what ffmpeg's decimate takes out."""
     if len(steps) < 30:
         return None
     usual = np.array([np.median(steps[max(0, i - 7):i + 8]) for i in range(len(steps))])
-    low = np.where(steps < 0.45 * usual)[0]
-    if len(low) < len(steps) / 12:
+    copy = steps < 0.45 * usual
+    if copy.mean() < 1 / 12:
         return None
-    gap = np.diff(low)
-    n = int(np.bincount(gap).argmax())
-    return n if 2 <= n <= 6 and np.mean(np.abs(gap - n) <= 1) >= 0.6 else None
+    one_each = {n: np.mean(np.convolve(copy, np.ones(n), "valid") == 1) for n in range(2, 13)}
+    n = max(one_each, key=one_each.get)
+    return n if n <= 6 and one_each[n] >= 0.6 else None
 
 
 def copy_spacing(video, seconds):
