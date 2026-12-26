@@ -1,5 +1,6 @@
 """A made-up match seen by a made-up phone: the 3D step must read back what was put in."""
 import unittest
+from unittest import mock
 
 import numpy as np
 import pandas as pd
@@ -70,6 +71,18 @@ def scene(cam, last=LONG, partners=()):
     return balls, pd.DataFrame(people), times
 
 
+def blurred(cam, share, extra, rallies=5):
+    """Several rallies in which the ball looks `share` times its true size plus `extra` pixels."""
+    every = []
+    for k in range(rallies):
+        balls, people, _ = scene(cam, LONG if k % 2 else WINNER)
+        size = share * (balls.x2 - balls.x1 - 3) + extra
+        balls = balls.assign(x1=balls.pixel_x - size / 2, x2=balls.pixel_x + size / 2,
+                             y1=balls.pixel_y - size / 2, y2=balls.pixel_y + size / 2)
+        every.append([d.assign(frame=d.frame + 600 * k) for d in (balls, people)])
+    return [pd.concat(d, ignore_index=True) for d in zip(*every)]
+
+
 def court_matrix(cam):
     import cv2
     court = np.array([[0, 0], [2377, 0], [2377, 823], [0, 823]], np.float32)
@@ -79,6 +92,32 @@ def court_matrix(cam):
 
 PARTNERS = ((900, 200, 175), (1750, 620, 175))
 ALLEY = [((30, 560, 90), (2000, 890, 3.3), 34), ((2000, 890, 3.3), (2700, 1000, 60), 22)]
+
+
+class BallSize(unittest.TestCase):
+    """Compression and blur make the ball look bigger, differently in every video."""
+
+    def settings(self, share, extra, rallies=5):
+        """The size settings the flights were solved with in the end, and the events."""
+        cam, seen, real = phone(), [], ball_flight._solve
+        balls, people = blurred(cam, share, extra, rallies)
+        before = dict(ball_flight.P)
+        with mock.patch.object(ball_flight, "_solve", lambda *a: seen.append(dict(ball_flight.P)) or real(*a)):
+            ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS)
+        self.assertEqual(ball_flight.P, before)               # the next video starts afresh
+        self.assertEqual((len(seen), seen[0]["size_w"], seen[0]["size_sig"]), (2, 0, 0))      # measured without the size
+        return seen[1], ev
+
+    def test_reads_how_big_the_ball_looks_in_this_video(self):
+        for share, extra in ((0.9, 7), (0.3, 12)):
+            used, ev = self.settings(share, extra)
+            self.assertEqual(used["size_w"], ball_flight.P["size_w"])
+            for true in (5, 10, 15):
+                self.assertAlmostEqual(used["size_a"] * true + used["size_b"], share * true + extra, delta=0.7 * ball_flight.P["size_tol"])
+            self.assertEqual((ev.event_type == "hit").sum(), 5 * 3)
+
+    def test_does_not_look_at_the_size_when_there_is_little_to_go_by(self):
+        self.assertEqual([self.settings(0.3, 12, rallies=1)[0][k] for k in ("size_w", "size_sig")], [0, 0])
 
 
 class Doubles(unittest.TestCase):

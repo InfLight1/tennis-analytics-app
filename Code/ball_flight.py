@@ -53,7 +53,9 @@ P = dict(                # every tunable number
     at_net=4,            # frames: an unseen flight ends in the net only if a ball is then seen there this long
     c_hit_end=5.0,       # rally ending on a hit
     prior_w=0.5,
-    border_px=3.1, depth_sig=0.6, size_w=0.7,
+    border_px=3.1,                       # what a box adds to the ball at least: for the loose first sort only (over_our_court)
+    size_a=1.0, size_b=0.0,              # how big the ball looks: a times its true size + b (4K px); measured per video
+    size_sig=4.0, size_w=0.7, size_tol=2.5,        # px: how far one box, and a whole flight, may be off that
     person_cm=172.0, feet_px=8.0,        # doubles: how tall a player is, and how far off the feet of a box can be
     beside_net=80.0,     # doubles: someone further outside the sidelines than this (cm) at the net is on a bench or a chair
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
@@ -245,11 +247,6 @@ def ball_size(c):
     return np.minimum(c.x2 - c.x1, c.y2 - c.y1).to_numpy(float)
 
 
-def ball_distance(cam, size):
-    """cm, from the box: a ball is 6.7 cm wide and every box has a 3 px border (measured at known bounces)."""
-    return cam.f * 6.7 / np.maximum(size - P["border_px"], 1.0)
-
-
 def over_our_court(cam, px, size, alley=0.0):
     """Could a real tennis ball of this apparent size be above our court? A ball on the next court looks too small."""
     d, o = cam.rays(px), cam.pos
@@ -369,7 +366,7 @@ class Flights:
         self.off = off                                       # from out_of_reach
         self.setups = setups
         f, px, valid, linked, size = boxes
-        self.depth = ball_distance(cam, size)
+        self.size = size
         self.cam, self.f, self.fps, self.pl = cam, f, fps, players
         self.when = f + (0.0 if late is None else late[f])    # true time of each picture, in frames (frame_timing)
         self.servers = players if servers is None else servers       # doubles: who serves is not who is near the ball
@@ -474,7 +471,7 @@ class Flights:
         nk, rhsk, vk = self.nk[idx], self.rhsk[idx], self.valid[idx]
         extra = np.where(lk[..., None], np.r_[0.0, np.full(vk.shape[-1] - 1, 6.0)], 0.0)     # prefer the linked box
         nsel = n.copy()
-        zk = self.depth[idx]
+        zk = self.size[idx]
         zsel = zk[:, :, 0].copy()
         drow = np.concatenate([np.broadcast_to(self.d_row, (M, L, 3)), self.d_row * t[..., None], (self.d_row[2] * 0.5 * t ** 2)[..., None]], -1)
 
@@ -489,11 +486,12 @@ class Flights:
             s = np.sqrt(w) * f0 / dc
             J = (J * s[:, :, None, None]).reshape(M, -1, 7)
             res = (e / P["sig_px"] * np.sqrt(w)[..., None]).reshape(M, -1)
-            if P["depth_sig"] > 0:
+            if P["size_sig"] > 0:
                 ok = np.isfinite(zsel)
-                zz = np.where(ok, zsel, 1.0)
-                wz = np.sqrt(w * ok) / (P["depth_sig"] * zz)
-                ez = (d - zz) * wz
+                looks = P["size_a"] * 2 * R_BALL * self.cam.f / dc
+                wz = np.sqrt(w * ok) / P["size_sig"]
+                ez = (np.where(ok, zsel, 0.0) - looks - P["size_b"]) * wz
+                wz = wz * looks / dc
                 ez = ez / np.sqrt(1 + (ez / 1.0) ** 2)
                 J = np.concatenate([J, drow * wz[..., None]], 1)
                 res = np.concatenate([res, ez], 1)
@@ -511,9 +509,10 @@ class Flights:
         g1 = 0.75 * (1 - np.minimum((d1 / P["tau"]) ** 2, 1.5))
         frame_gain = np.where(lk, np.maximum(g0, g1), np.maximum(g1, -P["miss"]))
         acc[:, 2] += theta[:, 6]
-        # one number per flight: how far its distance is off from what the ball's size says
+        # one number per flight: how much bigger the ball looks than at that distance (px)
         ok = np.isfinite(zsel) & (np.linalg.norm(e, axis=2) < P["tau"]) & mask
-        self.size_off = np.where(ok, np.log(np.maximum(d, 100) / np.where(ok, zsel, 1)), 0).sum(1) / np.maximum(ok.sum(1), 1)
+        looks = P["size_a"] * 2 * R_BALL * self.cam.f / np.maximum(d, 100) + P["size_b"]
+        self.size_off = np.where(ok, np.where(ok, zsel, 0) - looks, 0).sum(1) / np.maximum(ok.sum(1), 1)
         self.size_n = ok.sum(1)
         return dict(theta=theta, acc=acc, T=T, frame_gain=frame_gain * mask, mask=mask, N=N,
                     pr=(pr_row, pr_val, pr_sig, pr_on))
@@ -588,7 +587,7 @@ class Flights:
     def score(self, fa, fb, ta, tb):
         """Solve and score. Returns (score, start pos, end pos, start vel, end vel, sigma of start/end XY)."""
         s = self.solve(fa, fb, ta, tb)
-        size_pen = P["size_w"] * np.minimum((self.size_off / 0.25) ** 2, 9) * np.minimum(self.size_n / 6, 1)
+        size_pen = P["size_w"] * np.minimum((self.size_off / P["size_tol"]) ** 2, 9) * np.minimum(self.size_n / 6, 1)
         th, acc, T, mask = s["theta"], s["acc"], s["T"], s["mask"]
         nd = (s["frame_gain"] > 0).sum(1)
         gain = s["frame_gain"].sum(1)
@@ -652,6 +651,7 @@ class Flights:
 
 # ------------------------------------------------------------------ decoding
 BATCH = 300        # pairs of times solved together
+SIZE_SAMPLE, SIZE_MIN = 3000, 300          # balls looked at to measure how big the ball looks, and needed for it
 SOLVED = ("sc", "p0", "p1", "v0", "v1", "s0", "se", "gain")
 
 
@@ -1228,6 +1228,51 @@ def _decode(share, solved, heard=None):
     return [r for part in share(_decode_task, [(k, S, heard) for k, S in enumerate(solved)]) for r in part]
 
 
+def _measure_ball_size(workers, stretches):
+    """The size settings for this video: compression and movement blur make the ball look bigger, by how much differs a lot.
+    A sample of the stretches is solved without looking at the size; the flights that end in a bounce give the distances.
+    Too few of those: the size is not looked at."""
+    sample, frames = [], 0
+    for k in np.random.default_rng(0).permutation(len(stretches)):
+        if frames < SIZE_SAMPLE:
+            sample.append(stretches[k])
+            frames += int(stretches[k][0].linked.sum())
+    kept, unseen = dict(P), dict(size_sig=0.0, size_w=0.0)
+    P.update(unseen)
+    try:
+        with _helpers(workers, sample) as share:
+            seen = [x for part in share(_seen_sizes, enumerate(_solve(share, sample))) for x in part]
+    finally:
+        P.update(kept)
+    if len(seen) < SIZE_MIN:
+        return unseen
+    true, looks = np.array(seen).T
+    w = np.ones(len(true))
+    for _ in range(20):                                              # a line through most of them
+        a, b = np.linalg.lstsq(np.c_[true, np.ones(len(true))] * w[:, None], looks * w, rcond=None)[0]
+        w = 1 / np.sqrt(1 + ((looks - a * true - b) / 2) ** 2)
+    a = float(np.clip(a, 0.15, 1.1))
+    return dict(size_a=a, size_b=float(np.median(looks - a * true)))
+
+
+def _seen_sizes(task):
+    """(size at its distance, size in the picture) of the balls on the flights that end in a bounce, one stretch"""
+    k, S = task
+    fl, times = STRETCHES[k]
+    out = []
+    for s in (s for rally in (decode_chunk(fl, times, S) if S is not None else []) for s in rally):
+        if s["hidden"] or s["tb"] not in (BN, BF) or s["gain"] < 12:
+            continue
+        flight = fl.solve(*(np.array([s[q]]) for q in ("fa", "fb", "ta", "tb")))
+        a, z = np.searchsorted(fl.f, [s["fa"], s["fb"] + 1])
+        t = ((fl.when[a:z] - s["fa"]) / fl.fps)[:, None]
+        pos = flight["theta"][0, :3] + flight["theta"][0, 3:6] * t + 0.5 * flight["acc"][0] * t ** 2
+        size = fl.size[a:z, 0]
+        ok = (flight["frame_gain"][0, :z - a] > 0.8) & np.isfinite(size)
+        out += list(zip(2 * R_BALL * fl.cam.f / np.linalg.norm(pos - fl.cam.pos, axis=1)[ok], size[ok]))
+    return out
+
+
 def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None, sound=None):
     """ball: linked ball table (one box per frame); candidates: every detector box; setups: serve formations
     [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from
@@ -1260,6 +1305,7 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sou
         if len(times) > 1:
             stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups, **who), times))
     whole = Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)), **who)
+    P.update(_measure_ball_size(workers, stretches))
     with _helpers(workers, stretches) as share:
         solved = _solve(share, stretches)
         rows = to_rows(_decode(share, solved), whole)
