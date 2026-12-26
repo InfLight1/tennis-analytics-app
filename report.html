@@ -770,8 +770,7 @@ function matchLine(P, ids) {
   if (m.length_s) bits.push(`<b>${Math.max(1, Math.round(m.length_s / 60))} min</b> of video`);
   const c = DATA.coverage, found = possiblePoints(c);
   if (m.partial) bits.unshift("<b>Partial recording</b>");
-  const toCheck = JOB ? reviewGroup("unsure")?.rows.length : 0;
-  bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called${toCheck ? `, ${toCheck} to check` : profile.review?.reviewed?.length ? " after review" : ""}</a>`);
+  bits.push(`<a href="#${current}-sure">${c.points_decided} of ${found} points called${profile.review?.reviewed?.length ? " after your fixes" : ""}</a>`);
   return bits.join(" · ");
 }
 
@@ -846,11 +845,10 @@ function reviewButtons() {
     const label = REVIEW_GROUPS[id][1] + (n === 1 ? "" : "s");
     return `<button type="button" class="watch-all" data-w="${id}" data-i="0" aria-controls="reviewSlot" aria-pressed="false">${PLAY_ICON} ${n} ${label}</button>`;
   }).join("");
-  return buttons ? `<h3 class="sub-h">Review the calls</h3>
-    ${reviewGroup("unsure") ? '<p class="muted">Start with the unsure calls. The shakiest come first, and each takes one tap. On two singles matches kept for testing, fixing the 15 shakiest calls takes right winners from 76% to 84%.</p>' : ""}
+  return buttons ? `<details class="call-more" id="allCalls"${W.pat?.review ? " open" : ""}><summary>Watch or fix any call ${CHEV}</summary>
     <div class="review-actions">${buttons}</div>
     <div id="callFeedback" class="call-feedback" tabindex="-1" role="status"></div>
-    <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div>` : "";
+    <div id="reviewSlot"></div><div id="callPanel" class="call-panel hidden"></div></details>` : "";
 }
 function describeCall(row) {
   if (row.after_match) return "After match end · excluded";
@@ -884,8 +882,12 @@ function renderFixCall() {
   const row = at == null ? null : [...allCalls(profile).values()].sort((a, b) => Math.abs(a.moment - at) - Math.abs(b.moment - at)).find(r => Math.abs(r.moment - at) <= 1);
   const checked = row?.group === "reviewed", ask = row && !checked && canTap(row);
   panel.classList.toggle("hidden", !ask && !checked);
-  panel.innerHTML = ask ? askHtml(row) : checked ? `<p class="muted">Checked: ${esc(describeCall(row))}.</p>` : "";
-  if (ask) askTaps(panel, row);
+  const again = ask && panel.dataset.call === String(row.rally_id) && panel.querySelector("details[open]");     // replaying the clip
+  panel.dataset.call = ask ? row.rally_id : "";
+  panel.innerHTML = ask ? `<details class="call-more"${again ? " open" : ""}><summary>Wrong call? ${CHEV}</summary>${askHtml(row)}</details>` : checked ? `<p class="muted">Checked: ${esc(describeCall(row))}.</p>` : "";
+  if (!ask) return;
+  askTaps(panel, row);
+  panel.querySelector("details").ontoggle = (e) => { if (e.target.open) cancelNext(); };     // the next clip would take the answer
 }
 function renderCallPanel() {
   renderFixCall();
@@ -1015,9 +1017,9 @@ function sureHtml(idp) {
   const details = [
     m.partial && `Only ${Number(m.parts_used)} of ${Number(m.parts_expected)} recording segments could be read. This match is excluded from progress trends.`,
     m.cut_minutes && `The video is longer than ${Number(m.cut_minutes)} minutes. This report covers the first ${Number(m.cut_minutes)}.`,
-    m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed almost half of the points and named the right winner for 53 of 177 (30%). When it did name a winner, it was right 53 of 89 times (60%), so check every call.",
+    m.type === "doubles" && "Each side represents a team. Doubles is much less reliable than singles: on four doubles matches kept for testing, the app missed almost half of the points and named the right winner for 53 of 177 (30%). When it did name a winner, it was right 53 of 89 times (60%). Take this report as a rough guide.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). Check the clips before acting on a fix."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On two singles matches kept for testing, it named the right winner for 33 of 43 points in the day (77%) and 53 of 70 in the evening (76%). The clips under each fix show what it saw."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>
@@ -1368,7 +1370,7 @@ function watchTitle() {
   $("wNext").setAttribute("aria-label", "Next " + kind.toLowerCase());
   $("wReplay").setAttribute("aria-label", "Replay this " + kind.toLowerCase());
   $("wNextCue").textContent = "Next " + kind.toLowerCase();
-  $("wTitle").innerHTML = `${W.pat.id === "unsure" ? `${n} left to check` : `${kind} ${W.i + 1} of ${n}`} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
+  $("wTitle").innerHTML = `${kind} ${W.i + 1} of ${n} · <span class="num">${clock(W.pat.moments[W.i] ?? clips[W.i][0])}</span><span class="w-sub">${esc(headlineOf(W.pat))}</span>`;
   $("wPrev").disabled = W.i === 0;
   $("wNext").disabled = W.i >= n - 1;
   document.querySelectorAll(".tbtn").forEach((b) => b.classList.toggle("on", b.dataset.w === W.pat.id && +b.dataset.i === W.i));
@@ -1447,7 +1449,7 @@ wVideo.addEventListener("timeupdate", () => {
   wVideo.pause();             // a short stop on the moment, so it's clear a different point comes next (Rudra: 2 seconds)
   W.ended = true;
   // While the point's winner is still being asked, the next one would take the answer.
-  if (W.pat.review || W.i >= clips.length - 1 || $("fixCall")?.querySelector("[data-win]")) return;
+  if (W.pat.review || W.i >= clips.length - 1 || $("fixCall")?.querySelector("details[open]")) return;
   $("wNextCue").classList.remove("hidden");
   W.next = setTimeout(() => { W.i++; watchSeek(); }, 2000);
 });
