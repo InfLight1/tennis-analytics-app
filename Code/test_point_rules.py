@@ -34,6 +34,13 @@ class PointRules(unittest.TestCase):
         self.assertEqual(out.winner.tolist()[1], "near")
         self.assertEqual(out.winner.notna().sum(), 1)
 
+    def test_a_long_wait_after_a_serve_that_went_in_is_a_new_point(self):
+        served = lambda landing, wait: decide(rally(1, 100, [SERVE, landing], 0),
+                                              rally(2, 130 + wait * 30, [SERVE, SERVE_IN, RETURN, RETURN_OUT], 1)).point.tolist()
+        self.assertEqual(served(SERVE_IN, 16), [0, 1])            # the side was misread: nobody waits this long to serve again
+        self.assertEqual(served(SERVE_IN, 9), [0, 0])
+        self.assertEqual(served(SERVE_LONG, 16), [0, 0])          # a fault that was seen: the ball had to be fetched
+
     def test_two_faults_lose_the_point(self):
         out = decide(rally(1, 100, [SERVE, SERVE_LONG], 0), rally(2, 400, [SERVE, SERVE_LONG], 1),
                      rally(3, 1300, [SERVE_AD, SERVE_IN], 2, deuce=False))

@@ -72,11 +72,15 @@ DOUBLES = dict(          # four players hide the ball more often: a point needs 
 )
 
 # node types
-SN, SF, HN, HF, BN, BF, NT, EN = range(8)
-NAMES = ["serve_near", "serve_far", "hit_near", "hit_far", "bounce_near", "bounce_far", "net", "end"]
+SN, SF, HN, HF, BN, BF, NT, EN, DN, DF = range(10)
+NAMES = ["serve_near", "serve_far", "hit_near", "hit_far", "bounce_near", "bounce_far", "net", "end", "dead_near", "dead_far"]
 NEXT = {SN: (BF, BN, NT, EN), SF: (BN, BF, NT, EN),
         HN: (BF, HF, NT, EN, BN), HF: (BN, HN, NT, EN, BF),
-        BN: (HN, EN), BF: (HF, EN), NT: (EN,)}
+        BN: (HN, EN, DN), BF: (HF, EN, DF), NT: (EN, DN, DF),
+        DN: (DN,), DF: (DF,)}
+# "dead": the ball comes down again once the point is over. No part of the rally, but it tells how the last shot went:
+# a ball that bounces on toward the fence was a landing, not the opponent's next shot.
+NEAR_GROUND, FAR_GROUND, DEAD = (BN, DN), (BF, DF), (DN, DF)
 PAIRS = [(a, b) for a in NEXT for b in NEXT[a]]
 
 
@@ -502,12 +506,9 @@ class Flights:
         pos, d, dc, e, dk = residual(theta)
         dist = np.where(d > 250, np.linalg.norm(e, axis=2), 999.0)
         # best support in each frame: the linked box counts fully, another candidate a bit less
-        d0 = np.where(lk & (d > 250), dk[..., 0], 999.0)
-        d1 = np.where(d > 250, np.where(vk[..., 1:] | ~lk[..., None], dk[..., 1:], 1e6).min(-1), 1e6)
-        d1 = np.where(lk, d1, np.minimum(d1 - 0.0, np.where(vk[..., 0], dk[..., 0], 1e6)))
-        g0 = 1 - np.minimum((d0 / P["tau"]) ** 2, 1.5)
-        g1 = 0.75 * (1 - np.minimum((d1 / P["tau"]) ** 2, 1.5))
-        frame_gain = np.where(lk, np.maximum(g0, g1), np.maximum(g1, -P["miss"]))
+        worth = np.where(lk[..., None] & (np.arange(vk.shape[-1]) == 0), 1.0, 0.75)
+        frame_gain = (worth * (1 - np.minimum((np.where(d[..., None] > 250, dk, 1e6) / P["tau"]) ** 2, 1.5))).max(-1)
+        frame_gain = np.where(lk, frame_gain, np.maximum(frame_gain, -P["miss"]))
         acc[:, 2] += theta[:, 6]
         # one number per flight: how much bigger the ball looks than at that distance (px)
         ok = np.isfinite(zsel) & (np.linalg.norm(e, axis=2) < P["tau"]) & mask
@@ -525,8 +526,8 @@ class Flights:
                                              (self.pl, HN, 0, -100.0, 40), (self.pl, HF, 1, 2480.0, -40)):
             x = pl[fr, side, 0]
             out = np.where(types == serve, np.where(np.isfinite(x), x, unseen) + fwd, out)
-        out = np.where(types == BN, 600.0, out)
-        out = np.where(types == BF, 1800.0, out)
+        for ground, x in ((BN, 600.0), (BF, 1800.0), (DN, 800.0), (DF, 2000.0)):
+            out = np.where(types == ground, x, out)
         out = np.where(types == NT, NET_X, out)
         if other is not None:
             out = np.where(types == EN, np.clip(other, -300, 2700), out)
@@ -579,7 +580,7 @@ class Flights:
                     pos(slot, 0, tau, px, 400, wh2)
                     pos(slot + 1, 1, tau, py, 300, wh2)
                     pos(slot + 2, 2, tau, z, sz, types == typ)
-            pos(slot + 2, 2, tau, R_BALL, 6.0, (types == BN) | (types == BF))
+            pos(slot + 2, 2, tau, R_BALL, 6.0, np.isin(types, NEAR_GROUND + FAR_GROUND))
             pos(slot, 0, tau, NET_X, 12.0, types == NT)
             pos(slot + 2, 2, tau, 55.0, 35.0, types == NT)
         return row, val, sig, on
@@ -626,18 +627,19 @@ class Flights:
         fwd0 = np.where((ta == SN) | (ta == HN), 1, np.where((ta == SF) | (ta == HF), -1, 0))
         fwd0 = np.where(ta == BF, 1, np.where(ta == BN, -1, fwd0))       # after a bounce it keeps going
         pen += np.where(fwd0 != 0, np.minimum(np.maximum(300 - v0[:, 0] * fwd0, 0) / 150, 8), 0)
-        pen += np.where((ta == BN) | (ta == BF), np.minimum(np.maximum(150 - v0[:, 2], 0) / 80, 8), 0)
-        pen += np.where((tb == BN) | (tb == BF), np.minimum(np.maximum(150 + v1[:, 2], 0) / 80, 8), 0)
+        up, down = (np.where(np.isin(types, DEAD), 80, np.where((types == BN) | (types == BF), 150, -1e9)) for types in (ta, tb))
+        pen += np.minimum(np.maximum(up - v0[:, 2], 0) / 80, 8) + np.minimum(np.maximum(down + v1[:, 2], 0) / 80, 8)
         # a bounce is on the side its label says, not far outside the court
         for types, pts in ((ta, p0), (tb, p1)):
-            isb = (types == BN) | (types == BF)
-            wrong = np.where(types == BN, pts[:, 0] - NET_X, NET_X - pts[:, 0])
-            wide = 250 + self.alley
-            out = (np.maximum(-pts[:, 0] - 250, 0) + np.maximum(pts[:, 0] - COURT_L - 250, 0)
+            isb = np.isin(types, NEAR_GROUND + FAR_GROUND)
+            wrong = np.where(np.isin(types, NEAR_GROUND), pts[:, 0] - NET_X, NET_X - pts[:, 0])
+            beyond = np.where(np.isin(types, DEAD), 750, 250)
+            wide = beyond + self.alley
+            out = (np.maximum(-pts[:, 0] - beyond, 0) + np.maximum(pts[:, 0] - COURT_L - beyond, 0)
                    + np.maximum(-pts[:, 1] - wide, 0) + np.maximum(pts[:, 1] - COURT_W - wide, 0))
             pen += np.where(isb, np.minimum(np.maximum(wrong, 0) / 40, 8) + np.minimum(out / 50, 8), 0)
         sc = gain - pen - 3.0 - np.where(tb == NT, 5.0, 0)
-        sc[(nd < 3) | ((ta != BN) & (ta != BF) & (nd < 4))] = -1e9
+        sc[(nd < 3) | (~np.isin(ta, NEAR_GROUND + FAR_GROUND) & (nd < 4))] = -1e9
         sc[~np.isfinite(sc)] = -1e9
         # uncertainty of the end position (for landing spots)
         cov = np.linalg.inv(s["N"])
@@ -685,7 +687,7 @@ def _joined(parts):
 
 def _heard_bonus(times, heard):
     """(time, kind) what the sound adds to an event"""
-    out = np.zeros((len(times), 8))
+    out = np.zeros((len(times), len(NAMES)))
     if heard is not None:
         now = heard[np.clip(np.round(times).astype(int), 0, len(heard) - 1)]
         near, far, near_bounce, far_bounce = np.clip(now, -P["sound_max"], P["sound_max"]).T
@@ -736,27 +738,28 @@ def decode_chunk(fl, times, S, heard=None):
                                                      # (-2, node) where the rally goes on after a lost shot
     idle_best, idle_node = 0.0, -1                   # best total of finished rallies before now
     finished = [(0.0, None)] * n                     # per node: (total, (pair,kind)) of a rally ending there
-    ready = 0
-    GAP = P['rest_s'] * fps
+    over = np.repeat(times[ib][:, None], nk, axis=1)     # when the point was over, for a rally that ends with this flight
+    resting = []                                     # finished rallies: (from when the next serve may come, node)
     serve_bonus = _toss_bonus(fl, times)
     if fl.setups is not None:
         serve_bonus = serve_bonus * P["toss_w"] + _setup_bonus(fl.setups, times)
-    term_cost = np.array([0 if b in (BN, BF, NT, EN) else P["c_hit_end"] for a, b in PAIRS])
+    term_cost = np.array([P["c_hit_end"] if b in (HN, HF) else 0 for a, b in PAIRS])
     kinds_from = {t: np.where(ta == t)[0] for t in NEXT}
-    kinds_to = {t: np.where(tb == t)[0] for t in range(8)}
+    kinds_to = {t: np.where(tb == t)[0] for t in range(len(NAMES))}
 
     for i in range(n):
         # rallies that ended long enough ago can be followed by a new serve
-        while ready < i and times[ready] <= times[i] - GAP:
-            if finished[ready][0] > idle_best:
-                idle_best, idle_node = finished[ready][0], ready
-            ready += 1
+        for start, node in resting:
+            if start <= times[i] and finished[node][0] > idle_best:
+                idle_best, idle_node = finished[node][0], node
+        resting = [w for w in resting if w[0] > times[i]]
         # best rally ending at node i (all pairs into i are done)
         if len(into[i]):
             v = best[into[i]] - term_cost[None]
             k = np.unravel_index(np.argmax(v), v.shape)
             if v[k] > finished[i][0]:
                 finished[i] = (float(v[k]), (int(into[i][k[0]]), int(k[1])))
+                resting.append((max(over[finished[i][1]] + P["rest_s"] * fps, times[i]), i))
         if not len(outof[i]):
             continue
         q_out = np.array(outof[i])
@@ -795,7 +798,7 @@ def decode_chunk(fl, times, S, heard=None):
             ps, vs = S["p0"][np.ix_(q_out, kf)], S["v0"][np.ix_(q_out, kf)]    # (O,K,3)
             d = (ps[None] - pe[:, None, None]) / _join_sigma(t)
             cost = 0.5 * np.minimum((d ** 2).sum(-1), 12.0)                    # (I,O,K)
-            if t in (BN, BF):
+            if t in NEAR_GROUND + FAR_GROUND:
                 vz_in, vz_out = ve[:, None, None, 2], vs[None, ..., 2]
                 ratio = vz_out / np.minimum(vz_in, -50) * -1
                 cost += np.minimum(((ratio - 0.72) / 0.22) ** 2, 9) * 0.4
@@ -815,7 +818,9 @@ def decode_chunk(fl, times, S, heard=None):
             v = v.max(0) + sc
             for a, b in zip(*np.nonzero((v > best[np.ix_(q_out, kf)]) & (sc > -1e8))):
                 best[q_out[a], kf[b]] = v[a, b]
-                back[q_out[a], kf[b]] = (a_q[arg[a, b]], a_k[arg[a, b]])
+                came = back[q_out[a], kf[b]] = (a_q[arg[a, b]], a_k[arg[a, b]])
+                if tb[kf[b]] in DEAD:
+                    over[q_out[a], kf[b]] = over[came] if t in DEAD else times[i]
     # ---- trace back from the best final total
     node = max(range(n), key=lambda i: finished[i][0])
     rallies = []
@@ -874,7 +879,7 @@ def seen_at_net(at_net, frame, fps):
 
 def _join_sigma(t):
     """How far apart two flights may be where they meet (cm)."""
-    if t in (BN, BF):
+    if t in NEAR_GROUND + FAR_GROUND:
         return np.array([90.0, 45.0, 12.0])
     return np.array([130.0, 70.0, 60.0])
 
@@ -1128,7 +1133,7 @@ def to_rows(rallies, fl):
             follows = k + 1 < len(segs) and segs[k + 1]["fa"] == s["fb"]
             nodes.append((s["fb"], s["tb"], s, segs[k + 1] if follows else None))
         for frame, typ, sin, sout in nodes:
-            if typ == EN:
+            if typ == EN or typ in DEAD:
                 continue
             seen = bool(((fl.f >= frame - 2) & (fl.f <= frame + 2)).any())
             row = dict(frame=int(frame), estimated=not seen, pos_source="measured" if seen else "fitted",

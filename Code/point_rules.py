@@ -13,7 +13,9 @@ OTHER = {"near": "far", "far": "near"}
 CHAIN_S = 10.0              # play that starts again this soon after a lone serve, with no new line-up, still belongs to that
                             # point, nearly always; a ball or two hit this soon after a point is just knocked back
 REST_S = 4.5                # the next point starts no sooner than this: until then it is still the same rally
-SECOND_SERVE_S = 20.0       # a second serve comes this soon after the fault
+SECOND_SERVE_S = 20.0       # a second serve comes this soon after a fault that was seen
+PERHAPS_FAULT_S = 14.0      # ... and this soon after a serve that only may have been one: all 88 seen second serves did, while
+                            # the next point nearly always starts later
 SHORT_S = 2.5               # a piece this short can be a missed serve
 FAULT_S = 3.0               # the same across a cut in the video: the returner often still hits the missed serve back
 DEAD_S = 1.0                # a ball hit this long after one that landed out is just knocked back
@@ -23,6 +25,7 @@ SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the sam
 SEEN_LITTLE = 0.4           # the ball is in fewer of the frames after the last hit than this: the ending is a guess
 SPOT_KNOWN_CM = 400.0       # a landing spot this uncertain (one sigma) cannot say in or out
 SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
+FAULT_SEEN = ("first_serve_fault", "serve_fault_unconfirmed")      # reasons
 NOT_SEEN = "not_seen"       # reason: a point was played, but only its serve was seen
 
 
@@ -70,7 +73,7 @@ def group_pieces(events, out, fps):
             missed = again and fo[0] != cur["fo"][0] and played <= FAULT_S and not ace
         else:
             missed = again and played <= RALLY_S
-        if missed and (r.start_frame - prev.end_frame) / fps <= SECOND_SERVE_S:
+        if missed and (r.start_frame - prev.end_frame) / fps <= _second_serve_wait(prev):
             cur["rows"].append(i)
             cur["serve"], cur["fo"] = i, fo
         elif gap < REST_S:
@@ -88,7 +91,11 @@ def _over(events, r):
 
 
 def _only_a_serve(r):
-    return r.n_hits == 1 or r.reason in ("first_serve_fault", "serve_fault_unconfirmed")
+    return r.n_hits == 1 or r.reason in FAULT_SEEN
+
+
+def _second_serve_wait(r):
+    return SECOND_SERVE_S if r.reason in FAULT_SEEN else PERHAPS_FAULT_S
 
 
 def _second_serve(a, b, hits, fo_a, fo_b, fps):
@@ -98,7 +105,7 @@ def _second_serve(a, b, hits, fo_a, fo_b, fps):
     ha, hb = hits.loc[a.rally_id], hits.loc[b.rally_id]
     if ha.player_side != hb.player_side or not (_behind_baseline(ha) and _behind_baseline(hb)):
         return False
-    if a.end_frame - a.start_frame > SHORT_S * fps or b.start_frame - a.end_frame > SECOND_SERVE_S * fps:
+    if a.end_frame - a.start_frame > SHORT_S * fps or b.start_frame - a.end_frame > _second_serve_wait(a) * fps:
         return False
     if fo_a and fo_b and fo_a[0] != fo_b[0]:
         return fo_a[1:] == fo_b[1:]
@@ -141,7 +148,7 @@ def decide(events, out, fps=config.TRACKER_FRAME_RATE):
             out.loc[i, "reason"] = "first_serve_fault" if p["serve"] is not None and i < p["serve"] else "continued"
         r = out.loc[last]
         server = p["fo"][1] if p["fo"] else r.server
-        if r.reason in ("first_serve_fault", "serve_fault_unconfirmed"):       # a lone miss and nothing followed
+        if r.reason in FAULT_SEEN:       # a lone miss and nothing followed
             out.loc[last, ["winner", "loser", "reason"]] = [OTHER[r.server], r.server, "opponent_error"]
             out.loc[last, "serve_fault"] = r.server == server      # a double fault, unless the other player hit it
         elif r.reason in ("ambiguous", "between_points"):

@@ -85,4 +85,5 @@ check(insights.still_true(saved, counted(4, 2, 10), counted(3, 1, 8)) is None, "
 check(insights.generate_insights(PROFILE, client=Fake(RuntimeError("a"), RuntimeError("b"))) is None, "if both fail, the job still finishes with no tips")
 
 print("\nAll insight checks passed." if not failed else f"\n{len(failed)} FAILED")
-sys.exit(1 if failed else 0)
+if failed or __name__ == "__main__":
+    sys.exit(1 if failed else 0)

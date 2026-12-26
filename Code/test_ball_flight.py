@@ -222,6 +222,33 @@ class BallFlight(unittest.TestCase):
         serve = events(-150.0, 400.0)[2:]
         self.assertEqual(ball_flight._until_clearly_out(serve), serve)                      # a serve is out by its own rules
 
+    def test_a_ball_that_bounces_on_after_the_point_was_not_hit_again(self):
+        past_the_player = [((30, 560, 90), (1750, 250, 3.3), 32), ((1750, 250, 3.3), (2500, 330, 3.3), 30),
+                           ((2500, 330, 3.3), (2800, 360, 3.3), 18)]
+        off_the_net = [((30, 560, 90), (1186, 480, 60), 16), ((1186, 480, 60), (1050, 470, 3.3), 11),
+                       ((1050, 470, 3.3), (750, 455, 3.3), 20)]
+        for last, end in ((past_the_player, "bounce"), (off_the_net, "net")):
+            balls, people, times = scene(phone(), last)
+            ev = point_finder.find_events(balls, people, court_matrix(phone()), 3840, phone(), FPS)
+            self.assertEqual((ev.event_type == "hit").sum(), 3)
+            self.assertEqual(ev.event_type.iloc[-1], end)
+            self.assertAlmostEqual(ev.frame.iloc[-1], times[-1], delta=2)
+
+    def test_the_next_serve_may_come_while_the_last_ball_has_only_just_stopped(self):
+        """The pause counts from the end of the point, not from the ball's last bounce at the fence."""
+        cam = phone()
+        rolls_on = [((30, 560, 90), (1750, 250, 3.3), 32), ((1750, 250, 3.3), (2500, 330, 3.3), 30),
+                    ((2500, 330, 3.3), (2800, 360, 3.3), 25)]
+        first, second = scene(cam, rolls_on), scene(cam)
+        served = first[2][-1] + 85                                                     # 2.8 s after the winner, 1 s after the ball
+        later = served - second[2][0]
+        balls = pd.concat([first[0], second[0].assign(frame=second[0].frame + later)], ignore_index=True)
+        people = pd.concat([first[1][first[1].frame < served - 30], second[1].assign(frame=second[1].frame + later)
+                            [lambda d: d.frame >= served - 30]], ignore_index=True)
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS)
+        self.assertEqual([(r.event_type == "hit").sum() for _, r in ev.groupby("rally_id")], [3, 3])
+        self.assertAlmostEqual(ev[ev.rally_id == ev.rally_id.max()].frame.iloc[0], served, delta=3)
+
     def test_a_ball_that_flies_back_over_the_player_was_hit_by_the_other_side(self):
         """The far partner reaches over and knocks the ball back from the net, right where the near partner stands."""
         cam = phone()
