@@ -533,6 +533,7 @@
     showHandsFree(true);
     keepAwake(true);
     $("recStatus").textContent = "";
+    Recorder.voiceFirst(S.cam.stream);
     say("Put the phone up on the fence, sideways, pointing at the court. I'll tell you how to aim it.");   // said inside the tap, so phones allow the voice
     await pause(6000, run);
     while (!run.stop) {

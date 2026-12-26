@@ -92,7 +92,7 @@ $("startBtn").addEventListener("click", async () => {
   try {
     rec = Recorder.start(cam.stream, (blob) => { sizes.push(blob.size); });
   } catch (e) {
-    cam.track.stop();
+    cam.stream.getTracks().forEach((t) => t.stop());
     show(`Recording didn't start: ${e.message}`, true, [["Browser", navigator.userAgent]]);
     $("startBtn").disabled = false;
     return;
@@ -104,7 +104,8 @@ $("startBtn").addEventListener("click", async () => {
   }
   await rec.stop();
   const secs = (Date.now() - t0) / 1000;
-  cam.track.stop();
+  const sound = cam.stream.getAudioTracks().length > 0;
+  cam.stream.getTracks().forEach((t) => t.stop());
   v.classList.add("hidden");
   $("progress").textContent = "";
 
@@ -122,6 +123,7 @@ $("startBtn").addEventListener("click", async () => {
     ["Picture size", `${long} × ${short} (${fourK ? "4K" : `${short}p`})`],
     ["Frames per second", s.frameRate ? Math.round(s.frameRate) : "not reported"],
     ["Held sideways", sideways ? "yes" : "no: turn the phone sideways and run it again"],
+    ["Sound", sound ? "yes" : "no: the microphone isn't allowed"],
     ["Recording format", rec.type || "browser default"],
     ["Asked-for quality", `${(rec.bitrate / 1e6).toFixed(1)} Mbps`],
     ["Size", `${mb(total)} MB in ${Math.round(secs)} s = about ${Math.round(perMin / (1024 * 1024))} MB per minute`],

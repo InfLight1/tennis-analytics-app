@@ -5,21 +5,25 @@
   // Formats the server can turn into a normal video file, best first
   // (iPhone Safari records MP4; Android Chrome records WebM).
   const TYPES = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"];
+  const WITH_SOUND = ["video/mp4;codecs=avc1,mp4a.40.2", "video/mp4;codecs=avc1,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus"];
 
-  function pickType() {
+  function pickType(sound = false) {
     if (!window.MediaRecorder) return null;
-    return TYPES.find((t) => MediaRecorder.isTypeSupported(t)) || "";
+    return [...(sound ? WITH_SOUND : []), ...TYPES].find((t) => MediaRecorder.isTypeSupported(t)) || "";
   }
 
-  // Ask for 4K at 30 fps; the phone gives the closest it can.
+  // The sound of the ball on the racket helps the app find each hit. Phones treat short bangs as noise and take them
+  // out, so all of that is switched off.
+  const SOUND = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+
+  // Ask for 4K at 30 fps; the phone gives the closest it can. Without a microphone, or if it isn't allowed, only the picture.
   async function openCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error("This browser can't use the camera from a web page.");
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } },
-    });
+    const video = { facingMode: { ideal: "environment" }, width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: SOUND, video })
+      .catch(() => navigator.mediaDevices.getUserMedia({ audio: false, video }));
     const track = stream.getVideoTracks()[0];
     return { stream, track, settings: track.getSettings() };
   }
@@ -32,11 +36,17 @@
     return Math.round(Math.min(Math.max(w * h * fps * 0.07, 8e6), 25e6));
   }
 
+  // On iPhones an open microphone can make the page's own voice quiet or send it to the ear speaker.
+  function voiceFirst(stream) {
+    if (!/iP(hone|ad|od)/.test(navigator.userAgent) && !(/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) return;
+    stream.getAudioTracks().forEach((t) => { t.stop(); stream.removeTrack(t); });
+  }
+
   // start(stream, onPiece, sliceMs, onEnd) -> {stop(): Promise, type, bitrate}
   // onPiece(blob, index) is called for every piece, in order; the last one arrives before stop() resolves.
   // onEnd() is called if recording stops by itself (camera lost, phone call), not after stop().
   function start(stream, onPiece, sliceMs = 4000, onEnd = null) {
-    const type = pickType();
+    const type = pickType(stream.getAudioTracks().length > 0);
     if (type === null) throw new Error("This browser can't record video from a web page.");
     const settings = stream.getVideoTracks()[0].getSettings();
     const bitrate = bitrateFor(settings);
@@ -76,5 +86,5 @@
     return new Promise((resolve) => c.toBlob(resolve, "image/jpeg", 0.92));
   }
 
-  window.Recorder = { pickType, openCamera, start, still, bitrateFor };
+  window.Recorder = { pickType, openCamera, voiceFirst, start, still, bitrateFor };
 })();
