@@ -1,4 +1,5 @@
-"""The answer key: which row plays at the near end at each point of a tiebreak. No private videos required."""
+"""The answer key: which row plays at the near end, which score changes are one point, and where a point ends. No private
+videos required."""
 import unittest
 from unittest.mock import patch
 
@@ -10,7 +11,7 @@ import score_vs_scoreboard as key
 def tiebreak(points, games=("6", "6")):
     """The scoreboard of a tiebreak that the top row wins to nothing."""
     score = lambda n: str(((games[0],), str(n), (games[1],), "0", None))
-    return pd.DataFrame({"point": range(1, points + 1), "score_before": [score(n) for n in range(points)],
+    return pd.DataFrame({"point": range(1, points + 1), "winner_row": 0, "score_before": [score(n) for n in range(points)],
                          "score_after": [score(n + 1) for n in range(points)]})
 
 
@@ -36,6 +37,19 @@ class Key(unittest.TestCase):
         with patch.dict(key.FOLLOWS_UNTIL, {"match": 9}), patch.object(key.pd, "read_csv", return_value=tiebreak(14)):
             self.assertEqual(key.load_truth("match").point.max(), 9)
             self.assertEqual(key.load_truth("another").point.max(), 14)
+
+    def test_two_points_in_one_change_are_not_scored(self):
+        """The board went from 40-15 to 15-0 in the next game: who won the last clip is not the row that won the game."""
+        board = lambda *scores: pd.DataFrame({"point": [1], "winner_row": [0], "score_before": [str(scores[0])], "score_after": [str(scores[1])]})
+        before, won, next_game = (("1",), "40", ("3",), "15", 0), (("2",), "0", ("3",), "0", 1), (("2",), "0", ("3",), "15", 1)
+        for after, scored in ((won, True), (next_game, False)):
+            with patch.object(key.pd, "read_csv", return_value=board(before, after)):
+                self.assertEqual(key.load_truth("match").winner_row.notna().all(), scored)
+
+    def test_a_point_ends_at_the_cut_its_board_change_belongs_to(self):
+        truth = pd.DataFrame({"time_s": [10.0, 20.0, 30.0]})
+        self.assertEqual(list(key.point_ends(truth, [230, 590, 640], 30)), [300, 590, 900])
+        self.assertEqual(list(key.point_ends(truth, [], 30)), [300, 600, 900])
 
 
 if __name__ == "__main__":

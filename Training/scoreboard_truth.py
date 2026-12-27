@@ -266,6 +266,8 @@ def game_winner(dg, points):
 def winner(a, b):
     """Row that won the point taking score a to b, or None if the change isn't one point."""
     ga, pa, gb, pb = (a[0], a[2]), (a[1], a[3]), (b[0], b[2]), (b[1], b[3])
+    if ga != gb and pb != ("0", "0"):                    # a game ended and the next one is under way: more than one point
+        return None
     if len(ga[0]) != len(gb[0]):                         # a set ended: a new set column appeared
         if len(gb[0]) != len(ga[0]) + 1:
             return None

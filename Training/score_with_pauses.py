@@ -164,12 +164,12 @@ def end_swaps(video, boxes, steadied, court, events):
                                              player_appearance.people_on_court(steadied, court))
 
 
-def ends_right(vid, out, after_point, fps):
+def ends_right(vid, out, cuts, after_point, fps):
     """(rallies with a winner that have the players at the right ends, all of them); right = as in the first of them."""
     truth = score_vs_scoreboard.load_truth(vid)
     near = score_vs_scoreboard.sides(truth, vid)
     called = out[out.winner.isin(["near", "far"])].sort_values("start_frame")
-    at = np.searchsorted(truth.time_s.to_numpy(float) * fps, (called.start_frame + called.end_frame) / 2)
+    at = np.searchsorted(score_vs_scoreboard.point_ends(truth, cuts, fps), (called.start_frame + called.end_frame) / 2)
     swaps = called.swapped if "swapped" in out else [False] * len(called)      # without it nobody changes ends (scoring.by_player)
     pairs = [(near[k], swapped) for k, swapped in zip(at, swaps) if after_point <= k < len(near)]
     return sum((n == pairs[0][0]) == (s == pairs[0][1]) for n, s in pairs), len(pairs)
@@ -219,11 +219,11 @@ def main():
     for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
         out[k] = unpaused(out[k])
     print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each{', players held still before it' if a.waiting else ''}")
-    df = score_vs_scoreboard.evaluate(a.vid, events, out)
+    df = score_vs_scoreboard.evaluate(a.vid, events, out, cuts)
     df = df[df.point.between(a.after_point + 1, a.until_point or df.point.max())]
     df.to_csv(a.run / "points_with_pauses.csv", index=False)
     score_vs_scoreboard.report(a.vid, df)
-    print("  right ends  %d/%d" % ends_right(a.vid, out, a.after_point, fps))
+    print("  right ends  %d/%d" % ends_right(a.vid, out, cuts, a.after_point, fps))
 
 
 if __name__ == "__main__":

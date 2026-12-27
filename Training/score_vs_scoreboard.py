@@ -4,7 +4,7 @@ Rows become near/far from the row that starts on the near side (looked up once p
 and the changeover rule: ends switch after every game that leaves an odd number of games in the set, and
 every 6 points of a tiebreak. Point k is the stretch between two score changes; the app's call for it is the
 last rally there that the app awarded to someone. A rally counts by its middle frame. Videos that cut out
-dead time still work: the board only moves when a point ends.
+dead time still work: the board only moves when a point ends. A change that takes more than one point is not scored.
 
 Prints: points, found (the app saw a rally), called (awarded someone), winner right, server right, extra
 (awarded rallies beyond one per point, e.g. a missed first-serve fault counted as a point).
@@ -14,13 +14,17 @@ Usage: python Training/score_vs_scoreboard.py <vid> <run dir> [-v]
 import argparse, ast, sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+
+from scoreboard_truth import winner
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Code"))
 import rally_outcomes  # noqa: E402
 
 APP_FPS = 30                            # the app's runs are rewritten at 30 fps
+CUT_NEAR_S = 2.0                        # the board changes within this time of the cut to the next point's clip
 NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0,
                  "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0,      # scoreboard row on the near side at the first point (checked by eye)
@@ -38,7 +42,19 @@ FOLLOWS_UNTIL = {"oKb5BrB7vNg": 56, "5lNqTW9qFqs": 69}      # the last point bef
 def load_truth(vid):
     """The scoreboard's points, as far as it follows the play."""
     truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
-    return truth[truth.point <= FOLLOWS_UNTIL.get(vid, len(truth))].copy()
+    truth = truth[truth.point <= FOLLOWS_UNTIL.get(vid, len(truth))].copy()
+    one = [winner(ast.literal_eval(a), ast.literal_eval(b)) is not None for a, b in zip(truth.score_before, truth.score_after)]
+    truth["winner_row"] = truth.winner_row.where(one)
+    return truth
+
+
+def point_ends(truth, cuts, fps):
+    """The frame each point's clip ends at: the cut nearest to where the board changes, which can be a second away from it."""
+    ends, cuts = truth.time_s.to_numpy(float) * fps, np.asarray(cuts, float)
+    if not len(cuts):
+        return ends.round().astype(int)
+    nearest = cuts[np.abs(cuts[:, None] - ends).argmin(axis=0)]
+    return np.where(np.abs(nearest - ends) <= CUT_NEAR_S * fps, nearest, ends).round().astype(int)
 
 
 def _flips(a, b):
@@ -122,10 +138,10 @@ def outcomes(run):
     return ev, rally_outcomes.rally_outcomes(ev, fps=APP_FPS)
 
 
-def evaluate(vid, ev, out):
-    """One row per scoreboard point: truth, the app's call, and why it made none."""
+def evaluate(vid, ev, out, cuts=()):
+    """One row per scoreboard point: truth, the app's call, and why it made none. cuts: where the video was cut, if known."""
     truth = load_truth(vid)
-    truth["frame"] = (truth.time_s * APP_FPS).round().astype(int)    # truth frames count the source's fps (often 60)
+    truth["frame"] = point_ends(truth, cuts, APP_FPS)                # truth frames count the source's fps (often 60)
     out = out[~out.reason.isin(["no_hit_detected", "between_points"])].copy()
     out["mid"] = (out.start_frame + out.end_frame) / 2
     out["called"] = out.winner.isin(["near", "far"]) & out.loser.isin(["near", "far"])
