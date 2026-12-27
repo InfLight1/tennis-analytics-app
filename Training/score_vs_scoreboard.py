@@ -57,15 +57,16 @@ def sides(truth, near0):
 def servers(truth):
     """Row serving each point, from the tennis rule: it alternates every game (in a tiebreak after one point, then
     every two). Only the first server is read off the board, whose dot can stick (mAZ0_2fYReU_s3)."""
-    first, out = int(truth.server_row.dropna().iloc[0]), []
+    turn = []
     for r in truth.itertuples():
         a = ast.literal_eval(r.score_before)
         games = sum(int(v) for v in a[0]) + sum(int(v) for v in a[2])
         points = [a[1], a[3]]
         tiebreak = a[0][-1] == a[2][-1] == "6" or set(points) - {"0", "15", "30", "40", "A"}
         played = sum(int(v) for v in points) if tiebreak else 0
-        out.append(first ^ (games % 2) ^ ((played + 1) // 2 % 2))
-    return out
+        turn.append((games % 2) ^ ((played + 1) // 2 % 2))
+    k = truth.server_row.notna().to_numpy().argmax()
+    return [int(truth.server_row.iloc[k]) ^ turn[k] ^ t for t in turn]
 
 
 def _why(ev, rally):

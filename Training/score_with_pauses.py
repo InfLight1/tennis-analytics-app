@@ -164,13 +164,14 @@ def end_swaps(video, boxes, steadied, court, events):
                                              player_appearance.people_on_court(steadied, court))
 
 
-def ends_right(vid, out, swaps, after_point, fps):
+def ends_right(vid, out, after_point, fps):
     """(rallies with a winner that have the players at the right ends, all of them); right = as in the first of them."""
     truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
     near = score_vs_scoreboard.sides(truth, score_vs_scoreboard.NEAR_AT_START[vid])
     called = out[out.winner.isin(["near", "far"])].sort_values("start_frame")
     at = np.searchsorted(truth.time_s.to_numpy(float) * fps, (called.start_frame + called.end_frame) / 2)
-    pairs = [(near[k], swaps[int(r)]) for k, r in zip(at, called.rally_id) if after_point <= k < len(near)]
+    swaps = called.swapped if "swapped" in out else [False] * len(called)      # without it nobody changes ends (scoring.by_player)
+    pairs = [(near[k], swapped) for k, swapped in zip(at, swaps) if after_point <= k < len(near)]
     return sum((n == pairs[0][0]) == (s == pairs[0][1]) for n, s in pairs), len(pairs)
 
 
@@ -195,6 +196,7 @@ def main():
     boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
     balls, people = (camera_steady.steady(d, *path, fps, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
     steadied = people
+    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
     if a.until_point:
         end = truth.time_s[truth.point == a.until_point].iloc[0] * fps + 1
         balls, people = (d[d.frame <= end] for d in (balls, people))
@@ -202,7 +204,6 @@ def main():
     cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * fps).abs() <= 1])
 
     change = picture_change(video)
-    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
     cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)
     later = np.arange(len(change)) + int(PAUSE_S * fps) * np.searchsorted(cuts, np.arange(len(change)), side="right")
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
@@ -222,8 +223,7 @@ def main():
     df = df[df.point.between(a.after_point + 1, a.until_point or df.point.max())]
     df.to_csv(a.run / "points_with_pauses.csv", index=False)
     score_vs_scoreboard.report(a.vid, df)
-    if swaps:
-        print("  right ends  %d/%d" % ends_right(a.vid, out, swaps, a.after_point, fps))
+    print("  right ends  %d/%d" % ends_right(a.vid, out, a.after_point, fps))
 
 
 if __name__ == "__main__":
