@@ -23,6 +23,7 @@ from ultralytics import YOLO
 import config
 import detection
 import motion_frames
+import phone_colour
 
 
 def main():
@@ -68,7 +69,7 @@ def main():
     else:
         a.width = None
     step = motion_frames.step_of(cap.get(cv2.CAP_PROP_FPS)) if a.motion else 0
-    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, a.width, step))
+    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, a.width, step, phone_colour.is_hdr(a.video)))
     zoom_box = None
     if a.far_zoom_matrix:
         import numpy as np

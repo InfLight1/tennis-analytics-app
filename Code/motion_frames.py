@@ -8,6 +8,8 @@ import threading
 
 import cv2
 
+import phone_colour
+
 
 def reads_motion(weights):
     """Motion models carry it in the file name (tennis_ball_motion.pt); the others read plain frames."""
@@ -27,7 +29,7 @@ def motion_image(before, now, after):
     return cv2.merge([grey(before), grey(now), grey(after)])
 
 
-def read_frames(cap, width, k):
+def read_frames(cap, width, k, hdr=False):
     """(frame, what the ball model sees) per frame: the frame shrunk to `width`, and with k > 0 the motion
     picture of frames n-k, n, n+k (at the ends the nearest frame stands in)."""
     buf, nxt, n, ended = {}, 0, 0, False
@@ -39,6 +41,8 @@ def read_frames(cap, width, k):
                 break
             if width:
                 fr = cv2.resize(fr, (width, int(round(fr.shape[0] * width / fr.shape[1]))), interpolation=cv2.INTER_AREA)
+            if hdr:
+                fr = phone_colour.normal(fr)
             buf[nxt] = fr, grey(fr) if k else None
             nxt += 1
         if n not in buf:

@@ -290,6 +290,7 @@ def detect_chunk(
     player_track_id_offset=0,
     half=None,
     matrix=None,
+    hdr=False,
 ):
     """
     Raw detection for frames [start_frame, end_frame) only -- one unit of
@@ -340,7 +341,7 @@ def detect_chunk(
     zoom_box = far_court_box(matrix, frame_w, frame_h) if config.BALL_FAR_ZOOM and matrix is not None and not motion else None
     first = max(0, start_frame - step)                 # the first motion picture needs the frame before it
     cap = _open_at_frame(video_path, cap, first)
-    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, width, step))
+    frames = motion_frames.read_ahead(motion_frames.read_frames(cap, width, step, hdr))
     for _ in range(start_frame - first):
         next(frames, None)
     wanted = itertools.islice(frames, max(0, end_frame - start_frame))

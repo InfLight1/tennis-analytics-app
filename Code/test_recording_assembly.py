@@ -30,6 +30,7 @@ import cv2
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import modal_app  # noqa: E402
+import phone_colour  # noqa: E402
 
 FPS, SECONDS = 30, 4
 
@@ -112,16 +113,18 @@ def iphone_file():
     try:
         src, even, watch = (os.path.join(work, n) for n in ("in.mov", "even.mp4", "watch.mp4"))
         # adpcm_ima_qt stands in for Apple's sound: like it, an mp4 can't hold it
-        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=60",
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc=size=1280x720:rate=60,setparams=color_trc=arib-std-b67",
                         "-f", "lavfi", "-i", "sine", "-map", "0", "-map", "1", "-map", "1", "-t", "2", "-c:v", "libx264",
-                        "-pix_fmt", "yuv420p10le", "-color_trc", "arib-std-b67", "-c:a:0", "aac", "-c:a:1", "adpcm_ima_qt", src], check=True)
+                        "-pix_fmt", "yuv420p10le", "-c:a:0", "aac", "-c:a:1", "adpcm_ima_qt", src], check=True)
         made = [subprocess.run(args, capture_output=True).returncode == 0
                 for args in (modal_app.to_pipeline_fps_args(src, even, "fps=30"), modal_app.watch_copy_args(src, watch))]
 
         def streams(path):
             return subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", path],
                                   capture_output=True, text=True).stdout.split()
-        ok = all(made) and frames_of(even) == 60 and streams(even)[1:] == ["aac"] and streams(watch) == ["h264,yuv420p", "aac"]
+        ok = all(made) and frames_of(even) == 60 and streams(even) == ["h264,yuv420p", "aac"] and streams(watch) == ["h264,yuv420p", "aac"]
+        ok = ok and phone_colour.is_hdr(even) and not phone_colour.is_hdr(watch)
         print(f"{'PASS' if ok else 'FAIL'}  an iPhone's HDR file with a second sound track")
         return ok
     finally:

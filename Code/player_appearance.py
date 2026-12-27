@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 import config
+import phone_colour
 import serve_formation
 
 NET_X = config.NET_POSITION_OFFSET
@@ -72,6 +73,7 @@ def _outfits(video_path, people, events_df):
     """(near, far): the colours worn at each end, one row per rally (nan where nobody was seen)."""
     rallies = _rally_spans(events_df)
     by_frame = dict(list(people.groupby("frame")))
+    hdr = phone_colour.is_hdr(video_path)
     looks = [(rid, int(f)) for rid, (lo, hi) in rallies.iterrows() for f in np.linspace(lo, hi, FRAMES_PER_RALLY)]
 
     def read(looks):
@@ -89,6 +91,7 @@ def _outfits(video_path, people, events_df):
                 ok, frame = cap.read()
                 at = f + 1 if ok else None
                 if ok:
+                    frame = phone_colour.normal(frame) if hdr else frame
                     for r in by_frame[f].itertuples():
                         box = (r.x1, r.y1, r.x2, r.y2)
                         out.append([rid, r.far] + _colour(frame, box, SHIRT) + _colour(frame, box, SHORTS))

@@ -24,6 +24,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 import config
+import phone_colour
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +81,9 @@ def _read_first_frame(path):
     cap = cv2.VideoCapture(str(path))
     ret, frame = cap.read()
     cap.release()
-    return frame if ret else None
+    if not ret:
+        return None
+    return phone_colour.normal(frame) if phone_colour.is_hdr(path) else frame
 
 
 def extract_calibration_frame(video_path):
