@@ -12,6 +12,7 @@ import camera_steady
 import config
 import court_camera
 import hit_sounds
+import next_court
 import point_rules
 import serve_formation
 import video_cuts
@@ -54,6 +55,7 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
     balls, players = _scaled(balls, BALL_XY, s), _scaled(players, ["x1", "y1", "x2", "y2"], s)
     balls = balls[ball_flight.over_our_court(camera, balls[["pixel_x", "pixel_y"]].to_numpy(float),
                                              ball_flight.ball_size(balls), ball_flight.ALLEY if doubles else 0.0)].reset_index(drop=True)
+    balls = balls[~next_court.left_out(balls, camera)].reset_index(drop=True)
     if not len(balls) or not len(players):
         return None
     total = int(max(balls.frame.max(), players.frame.max())) + 1

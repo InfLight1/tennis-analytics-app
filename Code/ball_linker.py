@@ -121,6 +121,17 @@ def _link(df, max_gap, dup_px, base_gate, speed_gate_frac, max_step_px):
     return track_of
 
 
+def tracks(df):
+    """Track number per box (4K pixels). A box that stays at one spot is a track of its own."""
+    still = _remove_static_clutter(df, config.BALL_LINK_STATIC_WINDOW, config.BALL_LINK_STATIC_RADIUS_PX,
+                                   config.BALL_LINK_STATIC_MIN_HITS)
+    out = np.empty(len(df), int)
+    out[~still] = _link(df[~still], config.BALL_LINK_MAX_GAP_FRAMES, config.BALL_LINK_DUPLICATE_PX,
+                        config.BALL_LINK_BASE_GATE_PX, config.BALL_LINK_SPEED_GATE_FRAC, config.BALL_LINK_MAX_STEP_PX)
+    out[still] = len(df) + np.arange(still.sum())
+    return out
+
+
 def link_ball_detections(
     candidates,
     total_frames,
