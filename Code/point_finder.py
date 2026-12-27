@@ -3,6 +3,7 @@
 camera in 3D (court_camera) + serve formations (serve_formation) + 3D ball flights (ball_flight).
 Returns None when the camera can't be worked out well enough; the caller then uses the older 2D step (analysis.py).
 """
+import cv2
 import numpy as np
 import pandas as pd
 
@@ -19,24 +20,55 @@ import video_cuts
 
 WIDTH = 3840                 # pixel settings are for 4K; smaller videos are scaled up to it
 MIN_COVERAGE = 0.6           # share of the court lines and net the camera must explain
+SURE_COVERAGE = 0.8          # below this it is worked out on other moments of the match as well
+OTHER_MOMENTS = (0.2, 0.4, 0.6, 0.8)             # of the video
 FORMATION_BEFORE, FORMATION_AFTER = 20, 75       # frames around a formation in which its serve is hit
 CUT_SLACK = 10
 
 BALL_XY = ["pixel_x", "pixel_y", "x1", "y1", "x2", "y2"]
 
 
-def fit_camera(image_to_court, image, players=None):
+def fit_camera(image_to_court, image, players=None, **how):
     """The 3D camera behind the marked view, from the court matrix sharpened on the picture. In 4K pixels."""
     h, w = image.shape[:2]
     s = WIDTH / w
     size = (WIDTH, round(h * s))
     if s != 1:
-        import cv2
         image = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
     to_court = np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0])
     H = np.diag([1920 / WIDTH, 1920 / WIDTH, 1.0]) @ np.linalg.inv(to_court)
     mask = [] if players is None else (players[["x1", "y1", "x2", "y2"]].to_numpy(float) * s).tolist()
-    return court_camera.calibrate(H / H[2, 2], size, image, mask)
+    return court_camera.calibrate(H / H[2, 2], size, image, mask, **how)
+
+
+def find_camera(video, image_to_court, players, fps, path=None, marked_at=0.0):
+    """The camera behind the marked view, or None when there is no picture. players: boxes in the marked view.
+    In one picture faint lines can be too hard to see, or somebody stands on them: then the best of a few moments counts,
+    as long as it is known how the phone moved since (path)."""
+    def look(seconds, **how):
+        image = _picture(video, seconds)
+        if image is None:
+            return None
+        if seconds != marked_at:
+            height, width = image.shape[:2]
+            move = camera_steady.to_marked_view(seconds, *path, width, height)
+            if move is None:
+                return None
+            image = cv2.warpPerspective(image, move, (width, height))
+        return fit_camera(image_to_court, image, players[(players.frame - seconds * fps).abs() <= 1], **how)
+
+    marked = look(marked_at, searches=0)
+    if marked is None or marked.coverage >= SURE_COVERAGE:
+        return marked
+    clearest, clear = marked_at, marked.coverage
+    for share in OTHER_MOMENTS if path else ():
+        seconds = share * camera_steady.probe(video)[1]
+        camera = look(seconds, searches=0)
+        if camera is not None and camera.coverage >= SURE_COVERAGE:
+            return camera
+        if camera is not None and camera.coverage > clear:
+            clearest, clear = seconds, camera.coverage
+    return max((look(seconds) for seconds in {marked_at, clearest}), key=lambda camera: camera.coverage)
 
 
 def _scaled(df, cols, s):
@@ -83,7 +115,6 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
 
 
 def _picture(video, seconds):
-    import cv2
     cap = cv2.VideoCapture(str(video))
     if seconds:
         cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
@@ -101,8 +132,7 @@ def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, wo
     height, width = image.shape[:2]
     if path:
         balls, players = (camera_steady.steady(d, *path, fps, width, height) for d in (balls, players))
-    in_picture = players[(players.frame - marked_at * fps).abs() <= 1]
-    camera = fit_camera(image_to_court, image, in_picture)
+    camera = find_camera(video, image_to_court, players, fps, path, marked_at)
     print(f"camera explains {camera.coverage:.0%} of the court lines and net: {camera.describe()}")
     if camera.coverage < MIN_COVERAGE:
         return None

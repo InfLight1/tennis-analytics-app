@@ -201,7 +201,7 @@ def main():
         end = truth.time_s[truth.point == a.until_point].iloc[0] * fps + 1
         balls, people = (d[d.frame <= end] for d in (balls, people))
     court = np.load(folder / "image_to_court_1080p.npy")
-    cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * fps).abs() <= 1])
+    cam = point_finder.find_camera(video, court, people, fps, path, marked_s)
 
     change = picture_change(video)
     cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)

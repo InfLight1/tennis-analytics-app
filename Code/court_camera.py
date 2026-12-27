@@ -186,6 +186,8 @@ def refine(cam, image, mask=(), use_net=True, verbose=False):
                 if kind == "line" and P[i, 0] > xmax:
                     continue
                 data.append((kind, P[i - 1], P[i + 1], P[i], q))
+        if not data:                             # no line to be seen anywhere
+            break
         kinds = np.array([d[0] for d in data])
         A, B, M = (np.array([d[j] for d in data], float) for j in (1, 2, 3))
         Q = np.array([d[4] for d in data])
@@ -314,15 +316,16 @@ def coverage(cam, image):
     return 0.6 * out[0] + 0.4 * out[1]
 
 
-def calibrate(H, size, image=None, mask=()):
-    """Camera from the saved court, sharpened on the picture when one is given. cam.coverage says how well it fits."""
+def calibrate(H, size, image=None, mask=(), searches=3):
+    """Camera from the saved court, sharpened on the picture when one is given. cam.coverage says how well it fits.
+    searches: how often to look for it all over again (10 s each) while it doesn't fit well."""
     cam = from_homography(H, size)
     cam.stats, cam.coverage = {}, None
     if image is None:
         return cam
     best = refine(cam, image, mask)
     best.coverage = coverage(best, image)
-    for seed in range(3):
+    for seed in range(searches):
         if best.coverage > 0.8:
             break
         alt = refine(search(cam, image, seed=seed), image, mask)

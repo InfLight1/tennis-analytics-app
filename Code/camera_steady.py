@@ -151,6 +151,14 @@ def _maps(frames, times, poses, fps, width, height):
     return np.stack([np.linalg.inv(S) @ cv2.getPerspectiveTransform(corners, np.float32(q)) @ S for q in track])
 
 
+def to_marked_view(seconds, times, poses, width, height):
+    """The matrix that moves the picture shown at `seconds` into the marked view, or None when the phone was lost then."""
+    around = np.argsort(np.abs(np.asarray(times) - seconds))[:2]
+    if any(poses[i] is None for i in around):
+        return None
+    return _maps([seconds], np.asarray(times), poses, 1.0, width, height)[0]
+
+
 def steady(df, times, poses, fps, width, height, undo=False):
     """Move boxes and centres (pixel_x/y, x1..y2) of a detections table into the marked view, frame by frame.
     undo=True goes back to the pixels of the video itself (to draw on it or cut players out of it)."""
