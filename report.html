@@ -1245,7 +1245,7 @@ function barParts(s) {
       { label: "Into the net", n: errs.net || 0, slot: 1 },
       { label: "Long", n: errs.long || 0, slot: 2 },
       { label: "Wide", n: errs.wide || 0, slot: 3 },
-      { label: "Missed (direction unclear)", n: errs.unclassified || 0, slot: 4 },
+      { label: "Missed (net or out not seen)", n: errs.unclassified || 0, slot: 4 },
       { label: "Double faults", n: s.lost_by.double_faults, slot: 5 },
       { label: "Missed returns", n: s.lost_by.missed_returns || 0, slot: 6 },
       { label: "Opponent's shot not returned", n: s.lost_by.opponent_winners, slot: 7 },

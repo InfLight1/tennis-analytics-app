@@ -259,12 +259,13 @@ def _classify_rally_ending(g):
 
     # An in-bounds landing back on the hitter's own half cannot establish
     # a winner. We may have missed a return or assigned the wrong hitter.
+    # If that shot does lose the point, it never got over the net.
     side = hitter["player_side"]
     if in_bounds and pd.notna(final_x) and (
             (side == "near" and final_x < NET_X - TOL) or
             (side == "far" and final_x > NET_X + TOL)):
         return {"winner": None, "loser": None, "reason": "ambiguous",
-                "error_type": None, "final_table_x": final_x, "final_table_y": final_y}
+                "error_type": "net", "final_table_x": final_x, "final_table_y": final_y}
 
     other_hits = g[
         (g["event_type"] == "hit")

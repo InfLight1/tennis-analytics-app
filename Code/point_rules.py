@@ -157,7 +157,7 @@ def decide(events, out, fps=config.TRACKER_FRAME_RATE):
             hitter = h.player_side.iloc[-1] if len(h) else None
             stray = len(h) == 1 and p["fo"] is None       # one hit and nobody lined up to serve: a ball knocked back
             if hitter in OTHER and not stray:             # the last shot was never seen landing or coming back: most of those were misses
-                out.loc[last, ["winner", "loser", "reason", "error_type"]] = [OTHER[hitter], hitter, "opponent_error", None]
+                out.loc[last, ["winner", "loser", "reason"]] = [OTHER[hitter], hitter, "opponent_error"]
                 out.loc[last, "serve_fault"] = len(h) == 1 and hitter == server       # nothing but a missed serve
         if p["fo"]:
             out.loc[last, "server"] = server

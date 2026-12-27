@@ -61,7 +61,7 @@ OUT_OF = {"double_faults": "service points", "serve_points": "service points", "
           "rally_long": "long rallies"}      # what a pattern is counted out of, when not all points lost or won
 
 ERROR_WORDS = {"net": "into the net", "long": "long (past the baseline)",
-               "wide": "wide (outside the sideline)", "unclassified": "out (direction unclear)"}
+               "wide": "wide (outside the sideline)", "unclassified": "into the net or out (not seen which)"}
 
 
 def _pct(a, b):
@@ -615,7 +615,7 @@ def _playstyle(s):
         elif rl["long"]["played"] / played >= 0.3:
             tags.append("Grinder")
             bits.append("plays plenty of long rallies")
-    errs = s["lost_by"]["own_errors"]
+    errs = {k: n for k, n in s["lost_by"]["own_errors"].items() if k != "unclassified"}
     if sum(errs.values()) >= MIN_OCCURRENCES:
         top = max(errs, key=errs.get)
         bits.append(f"misses most often {ERROR_WORDS.get(top, top)}")

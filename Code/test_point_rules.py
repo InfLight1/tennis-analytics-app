@@ -118,6 +118,11 @@ class PointRules(unittest.TestCase):
         self.assertEqual((out.winner[0], out.reason[0]), ("near", "opponent_error"))
         self.assertFalse(out.serve_fault[0])
 
+    def test_a_shot_that_comes_down_on_the_hitters_own_side_is_a_net_error(self):
+        for landing, kind in (((1700.0, 400.0), "net"), ((200.0, -300.0), "wide")):
+            out = decide(rally(1, 100, [SERVE, SERVE_IN, RETURN, ("bounce", "", *landing, landing[1] > 0)], 0))
+            self.assertEqual((out.winner[0], out.reason[0], out.error_type[0]), ("near", "opponent_error", kind))
+
     def test_a_ball_knocked_back_between_points_scores_nothing(self):
         stray = ("hit", "far", 2400.0, 200.0, None)
         self.assertEqual(decide(rally(1, 100, [stray])).winner.tolist(), [None])
