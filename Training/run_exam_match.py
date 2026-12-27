@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "Code"))
 sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
 import frame_copies  # noqa: E402
-from video_splits import POINT_EXAM, SCOREBOARD  # noqa: E402
+from video_splits import EXAM_LIGHT, SCOREBOARD  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
            "Nt-0qipdSfk", "7xlUkHCd-gU", "XD7pOGqj5AI", "lUI09mQGEdA", "5lNqTW9qFqs", "JReOUveKesY"}
@@ -48,7 +48,7 @@ def main():
     ap.add_argument("--prepare", action="store_true", help="only rewrite the video, for running the models later")
     ap.add_argument("--marked-at", type=float, default=0.42, help="where in the video the court was marked (mark_court.py --pos)")
     a = ap.parse_args()
-    if a.vid not in POINT_EXAM and a.vid not in SCOREBOARD:
+    if a.vid not in EXAM_LIGHT and a.vid not in SCOREBOARD:
         raise SystemExit(f"{a.vid} is not an exam match")
     src = Path(glob.glob(str(ROOT / "Training" / "*" / f"{a.vid}*.mp4"))[0])
     out = ROOT / "Training" / "exam_runs" / a.vid

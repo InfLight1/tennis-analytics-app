@@ -1022,11 +1022,16 @@ function sureHtml(idp) {
     ${details.map(text => `<p>${esc(text)}</p>`).join("")}
     <p>On one match labeled by hand, it named the right winner for 17 of 20 points (85%); 6 of those were first-serve faults it had to work out. Accuracy for this match is unknown.</p>
     <details><summary>What the ball tracker picked up</summary>
-      <p>On three 1080p development videos, the tracker found the ball in play in 113 of 157 daylight frames and 47 of 67 night frames. When there was no ball in play, it still marked one in 26 of 43 daylight frames and 16 of 33 night frames.</p>
+      <p>On pictures checked by hand from two singles matches the ball finder never learned from, the app had the ball in the right place in 174 of 202 pictures from the rallies it found (86%): 98 of 110 by day and 76 of 92 in the evening. In doubles it loses the ball more often.</p>
     </details>
   </section>`;
 }
 
+// The fix a tied or close #1 is up against, by name.
+function rivalLine(top, name = headlineOf) {
+  const how = { "Tied for first": "Level with", "Close call for first": "One point ahead of" }[fixLabel(top)];
+  return how ? `${how} “${esc(name(top[1]))}”.` : "";
+}
 function fixLabel(top) {
   if (profile.match?.partial) return "Partial recording";
   if (top.length > 1 && top[0].tier === top[1].tier && top[0].points === top[1].points)
@@ -1181,9 +1186,10 @@ function courtHtml(pl) {
   const a1 = n1 && n1.advice;
   const tryThis = a1 ? (a1.try_this || firstSentence(a1.match_strategy)) : "";
   const label = fixLabel(top);
+  const rival = rivalLine(top, (f) => you(headlineOf(f)));
   const strip = n1 ? `<section class="tile strip tone-clay" aria-label="${label}">
       <div class="tag">${label === "Your #1 fix" ? "<small>YOUR</small>#1 FIX" : `<small>${label}</small>`}</div>
-      <div class="what"><h2 class="h-l">${esc(you(headlineOf(n1)))}</h2><p>${esc(you(n1.detail))}</p></div>
+      <div class="what"><h2 class="h-l">${esc(you(headlineOf(n1)))}</h2><p>${esc(you(n1.detail))}</p>${rival ? `<p>${rival}</p>` : ""}</div>
       <div class="count"><span class="board-num">${n1.points}<small>${n1.chances ? `of ${n1.chances} ${esc(n1.out_of || "points lost")}` : "points lost"}</small></span>${pips(n1.points, n1.chances, "lost")}</div>
     </section>` : `<section class="tile strip tone-clay"><div class="tag"><small>YOUR</small>#1 FIX</div><div class="what"><h2 class="h-l">Nothing to rank yet</h2><p>Not enough tracked points to pick a fix.</p></div></section>`;
   const watch = moments.length ? `<section class="tile g-video tone-hard" aria-labelledby="wH">
@@ -1271,7 +1277,7 @@ function playerHtml(pl, print = false) {
 
   return `
     ${n1 ? `<a class="first-fix" href="#${idp}fixes">
-      <span class="ff-label">${fixLabel(top)}</span>
+      <span class="ff-label">${fixLabel(top)}${rivalLine(top) ? `. ${rivalLine(top)}` : ""}</span>
       <span class="ff-text">${esc(headlineOf(n1))}</span>
       ${n1.points ? `<span class="pts lost">−${n1.points} pts</span>` : ""}
       <span class="ff-go">See how to fix it <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span>
