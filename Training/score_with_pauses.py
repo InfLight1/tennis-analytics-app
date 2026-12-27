@@ -113,6 +113,23 @@ def find_cuts(change, players, court, doubles=False):
     return np.array(cuts, int)
 
 
+def between_points(cuts, change, ends, fps):
+    """The cuts, and one more wherever a point ended (ends: frames where the board changes) and none was found: in a real
+    match the players rest there. In nearly all of these videos the board changes at the cut, within 0.25 s; in one it does
+    not, and then nothing is added. The new cut is the most sudden change of the picture there."""
+    step, over = change.T
+    apart = np.array([np.abs(cuts - t).min(initial=np.inf) for t in ends]) / fps
+    if np.median(apart) > 0.5:
+        return cuts
+    more = []
+    for t in np.asarray(ends)[apart > 1]:
+        near = np.arange(max(int(t - 0.5 * fps), 0), min(int(t + 0.5 * fps), len(step)))
+        sudden = near[step[near] > 0.75 * over[near]]
+        if len(sudden):
+            more.append(sudden[step[sudden].argmax()])
+    return np.sort(np.r_[cuts, np.array(more, int)])
+
+
 class PausedSound(hit_sounds.Sound):
     """The video's sound for frames on the longer clock."""
     def __init__(self, video, later, fps):
@@ -179,14 +196,14 @@ def main():
     balls, people = (camera_steady.steady(d, *path, fps, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
     steadied = people
     if a.until_point:
-        truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
         end = truth.time_s[truth.point == a.until_point].iloc[0] * fps + 1
         balls, people = (d[d.frame <= end] for d in (balls, people))
     court = np.load(folder / "image_to_court_1080p.npy")
     cam = point_finder.fit_camera(court, point_finder._picture(video, marked_s), people[(people.frame - marked_s * fps).abs() <= 1])
 
     change = picture_change(video)
-    cuts = find_cuts(change, people, court, a.doubles)
+    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
+    cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)
     later = np.arange(len(change)) + int(PAUSE_S * fps) * np.searchsorted(cuts, np.arange(len(change)), side="right")
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     if a.waiting:
