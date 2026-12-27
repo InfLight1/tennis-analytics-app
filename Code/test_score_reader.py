@@ -130,6 +130,13 @@ class Score(unittest.TestCase):
         self.assertFalse(fixed.practice[32:].any())
         self.assertEqual((fixed.winner[32:] == "near").tolist(), [p["near_won"] for p in match()])
 
+    def test_a_badly_seen_start_is_no_practice(self):
+        """Five of the six points of the second game were not seen, so the start fits a match only just."""
+        points = [p for k, p in enumerate(match()) if k not in (4, 5, 6, 7, 8)]
+        fixed = score_reader.correct(seen(points))
+        self.assertFalse(fixed.practice.any())
+        self.assertTrue(fixed.winner.notna().all())
+
     def test_a_match_where_the_line_up_is_seen_only_now_and_then(self):
         out = seen(match())
         fixed = score_reader.correct(out.assign(lined_up=out.index % 3 == 0))

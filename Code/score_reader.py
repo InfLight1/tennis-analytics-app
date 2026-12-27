@@ -212,6 +212,7 @@ FORMATS = [dict(), dict(no_ad=True), dict(stay=True), dict(stay=True, no_ad=True
 UNUSUAL = dict(no_ad=3.0, stay=6.0, one_server=3.0, no_games=0.0)      # so much better (log) than a normal match it has to fit
 MIN_POINTS = 6                        # fewer say nothing about the score
 MIN_PRACTICE = 3                      # so many at the start that fit no game are practice
+PRACTICE = 0.9                        # ... if the first is this likely to be: real warm-ups came out at 0.99, a badly read first game at 0.6
 NO_POINT = 0.7                        # a piece of play more likely than this to be no point is left out
 CLEAR = 0.8                           # a winner less likely than this is marked unsure
 LEFT_OUT = dict(winner=None, loser=None, reason="between_points", error_type=None, serve_fault=False, unsure=False)
@@ -298,7 +299,7 @@ def correct(out):
     found, how = read(readings)
     out = out.assign(chance=np.where(out.unsure, UNSURE, SURE), practice=False)
     may_drop = ("rest" in out) & ~out.point.isin(out.point[manual])      # a report saved without `rest` keeps what it counted
-    before = sum(f["loose"] > 0.5 for f in found)               # points before the first game: no score to correct them with
+    before = sum(f["loose"] > 0.5 for f in found) if found[0]["loose"] > PRACTICE else 0    # points before the first game
     if before >= MIN_PRACTICE and len(found) - before >= MIN_POINTS:
         out["practice"] = may_drop & (out.start_frame < out.start_frame[out.point == out.point[decided.index[before]]].min())
         out.loc[out.practice, list(LEFT_OUT)] = list(LEFT_OUT.values())
