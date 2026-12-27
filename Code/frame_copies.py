@@ -31,10 +31,11 @@ def frame_rate(times):
 
 
 def picture_times(video):
-    """When its pictures are shown (s), in the order they are stored. 6 GB took 8 s."""
+    """When its pictures are shown (s), in the order they are stored. A video trimmed on a phone still holds some pictures from
+    before its start (below 0 s), which are never shown. 6 GB took 8 s."""
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
                           str(video)], capture_output=True, text=True).stdout
-    return [float(x) for x in out.replace(",", " ").split() if x != "N/A"]
+    return [t for t in (float(x) for x in out.replace(",", " ").split() if x != "N/A") if t >= 0]
 
 
 def loses_time(times, fps):

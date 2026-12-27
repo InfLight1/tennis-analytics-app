@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import cv2
 import numpy as np
 
 import frame_copies
@@ -92,6 +93,23 @@ class KeepEvenlySpacedPictures(unittest.TestCase):
                     tries.append(video.read_bytes())
                 self.assertEqual(tries[0] != uploaded, job == "dusk")
                 self.assertEqual(*tries)
+
+    def test_a_60_fps_video_trimmed_on_the_phone_keeps_its_start(self):
+        """Trimming keeps the pictures back to the last key picture in the file, hidden: they must not shift the rest."""
+        import dev_server
+        app = dev_server.modal_app
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(app, "JOBS_DIR", d):
+            full, video = Path(d) / "full.mp4", Path(app._job_paths("trim")["video_path"])
+            video.parent.mkdir(parents=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x36:r=60:d=12,format=gray,geq=lum='if(gte(T,9),255,0)'",
+                            "-c:v", "libx264", "-g", "120", "-pix_fmt", "yuv420p", str(full)], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-ss", "5.5", "-i", str(full), "-c", "copy", str(video)], check=True)   # a key picture every 2 s
+            app.to_pipeline_fps_remote.local("trim")
+            cap, dark = cv2.VideoCapture(str(video)), 0
+            while cap.read()[1].mean() < 128:
+                dark += 1
+            cap.release()
+            self.assertAlmostEqual(dark / 30, 9 - 5.5, delta=0.05)
 
     def test_rate_with_dropped_pictures(self):
         t = np.delete(np.arange(600) / 60, [50, 51, 200, 333])
