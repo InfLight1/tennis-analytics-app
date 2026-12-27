@@ -1,14 +1,16 @@
 """Score an exam run with the pauses between points put back: python Training/score_with_pauses.py <vid> <run folder> [--marked-at F]
 
 Match videos online have the time between points cut out, so points run into each other and the app merges some. A phone
-recording keeps that time. This finds every cut, puts PAUSE_S of empty time there, runs the points engine again on the
-saved ball and player boxes, and scores the result against the on-screen scoreboard. The pauses are empty (nobody walks
-or picks up balls), so real recordings are a bit harder than this.
+recording keeps that time. This finds every cut, puts a rest there that is as long as in a real match, runs the points
+engine again on the saved ball and player boxes, and scores the result against the on-screen scoreboard. The rests are empty
+(nobody walks or picks up balls), so real recordings are a bit harder than this. How long each one is comes from the
+scoreboard (a point ended there or not), as it would in a real match.
 """
 import argparse
 from collections import deque
 import contextlib
 import io
+import itertools
 from pathlib import Path
 import subprocess
 import sys
@@ -29,7 +31,11 @@ import rally_outcomes  # noqa: E402
 import score_vs_scoreboard  # noqa: E402
 import serve_formation  # noqa: E402
 
-PAUSE_S = 10.0
+# Seconds without play in the one uncut, hand-timed match (ground_truth_points.csv), in order: from a missed first serve to
+# the second one, and from the end of a point to the next serve. The clips still hold about CLIP_ENDS_S of it.
+BEFORE_SECOND_SERVE_S = 7.8, 12.0, 6.4, 5.1, 5.0, 5.2
+AFTER_POINT_S = 10.5, 24.7, 21.7, 23.7, 19.9, 16.5, 21.7, 23.0, 20.7, 20.5, 19.7, 12.7, 21.7
+CLIP_ENDS_S = 3.0
 WAIT_S = 2.0                    # clips cut right before the serve hide the players getting ready: hold them still this long
 W, H, TOP = 480, 270, 70        # small gray pictures, without the strip that holds the scoreboard
 
@@ -113,21 +119,60 @@ def find_cuts(change, players, court, doubles=False):
     return np.array(cuts, int)
 
 
+def sudden_changes(change):
+    """Frames where the picture changes at once, and more than in any of the 20 around it."""
+    step, over = change.T
+    found = []
+    for i in np.flatnonzero((step > 8) & (step > 0.75 * over)):
+        around = np.sort(np.r_[step[max(i - 10, 0):i], step[i + 1:i + 11]])
+        if len(around) == 20 and step[i] >= around[-1] and step[i] > 1.3 * around[-2]:
+            found.append(i)
+    return np.array(found, int)
+
+
+def _from(marks, t):
+    """How far t is from the nearest of the marks."""
+    return np.abs(np.asarray(marks, float) - t).min(initial=np.inf)
+
+
+def board_delay(change, ends, fps):
+    """Seconds from a sudden change of the picture to the board changing, NaN where the two do not go together. Nearly all of
+    these videos cut to the next point as the board changes; in one the board just changes while the picture runs on."""
+    sudden = sudden_changes(change)
+
+    def share(delay):
+        return np.mean([_from(sudden, t - delay * fps) <= 0.5 * fps for t in ends])
+
+    enough = max(0.5, 2 * len(sudden) / len(change) * fps)            # twice as often as any stretch of 1 s holds one
+    if share(0) > enough:
+        return 0
+    delay = max(np.arange(-5, 11) / 10, key=share)
+    return delay if share(delay) > enough else np.nan
+
+
 def between_points(cuts, change, ends, fps):
     """The cuts, and one more wherever a point ended (ends: frames where the board changes) and none was found: in a real
-    match the players rest there. In nearly all of these videos the board changes at the cut, within 0.25 s; in one it does
-    not, and then nothing is added. The new cut is the most sudden change of the picture there."""
+    match the players rest there. The new cut is the most sudden change of the picture there."""
     step, over = change.T
-    apart = np.array([np.abs(cuts - t).min(initial=np.inf) for t in ends]) / fps
-    if np.median(apart) > 0.5:
+    delay = board_delay(change, ends, fps)
+    if np.isnan(delay):
         return cuts
     more = []
-    for t in np.asarray(ends)[apart > 1]:
+    for t in np.asarray(ends) - delay * fps:
         near = np.arange(max(int(t - 0.5 * fps), 0), min(int(t + 0.5 * fps), len(step)))
         sudden = near[step[near] > 0.75 * over[near]]
-        if len(sudden):
+        if len(sudden) and _from(cuts, t) > fps:
             more.append(sudden[step[sudden].argmax()])
-    return np.sort(np.r_[cuts, np.array(more, int)])
+    return np.unique(np.r_[cuts, np.array(more, int)])
+
+
+def with_rests(n, cuts, truth, fps):
+    """The number each of the video's n frames gets when the rests are put back at the cuts. Where the board changes a point
+    ended; at the other cuts a second serve comes next. Past the last point the board follows, every cut counts as an end."""
+    ends = score_vs_scoreboard.point_ends(truth, cuts, fps)
+    after, before = (itertools.cycle(s) for s in (AFTER_POINT_S, BEFORE_SECOND_SERVE_S))
+    rest = [int(max(next(after if c in ends or c > ends.max() else before) - CLIP_ENDS_S, WAIT_S) * fps) for c in cuts]
+    return np.arange(n) + np.r_[0, np.cumsum(rest)].astype(int)[np.searchsorted(cuts, np.arange(n), side="right")]
 
 
 class PausedSound(hit_sounds.Sound):
@@ -196,7 +241,7 @@ def main():
     boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
     balls, people = (camera_steady.steady(d, *path, fps, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
     steadied = people
-    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{a.vid}.csv")
+    truth = score_vs_scoreboard.load_truth(a.vid)
     if a.until_point:
         end = truth.time_s[truth.point == a.until_point].iloc[0] * fps + 1
         balls, people = (d[d.frame <= end] for d in (balls, people))
@@ -205,7 +250,7 @@ def main():
 
     change = picture_change(video)
     cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)
-    later = np.arange(len(change)) + int(PAUSE_S * fps) * np.searchsorted(cuts, np.arange(len(change)), side="right")
+    later = with_rests(len(change), cuts, truth, fps)
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     if a.waiting:
         people = waiting(people, later[np.r_[0, cuts]], fps)
@@ -218,7 +263,7 @@ def main():
     out = rally_outcomes.rally_outcomes(events, fps, swaps)
     for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
         out[k] = unpaused(out[k])
-    print(f"{len(cuts)} cuts, {PAUSE_S:.0f} s put back at each{', players held still before it' if a.waiting else ''}")
+    print(f"{len(cuts)} cuts, {(later[-1] + 1 - len(later)) / fps:.0f} s of rest put back{', players held still before them' if a.waiting else ''}")
     df = score_vs_scoreboard.evaluate(a.vid, events, out, cuts)
     df = df[df.point.between(a.after_point + 1, a.until_point or df.point.max())]
     df.to_csv(a.run / "points_with_pauses.csv", index=False)

@@ -2,8 +2,8 @@
 
 The app follows whole flights, so the ball has a place in every frame of a rally it found, seen or not. Right = within the
 tolerance grade_auto_label.matches uses. Pictures outside the rallies the app found (a ball bounced before a serve,
-rolling away, or a missed rally) are counted, not judged. Pauses are put back as score_with_pauses.py does, for
-doubles with --waiting.
+rolling away, or a missed rally) are counted, not judged. A rest is put back at every cut, for doubles with the players
+held still before the clip, as score_with_pauses.py --waiting does.
 
 Usage: python Training/ball_in_rallies.py <vid> [...] [--run m3_1080] [--workers 6]
 Run each match first: python Training/run_exam_match.py <vid> --weights <ball model> --tag m3_1080 --motion --camera --height 1080
@@ -26,6 +26,7 @@ from grade_auto_label import matches           # noqa: E402
 from run_exam_match import DOUBLES             # noqa: E402
 
 MARKED_AT = 0.42                               # run_exam_match.py's default
+REST_S = 10.0                                  # put back at every cut
 
 
 def place(rallies, when, fps):
@@ -57,7 +58,7 @@ def follow(vid, run, workers):
 
     change = pauses.picture_change(video)
     cuts = pauses.find_cuts(change, people, court, vid in DOUBLES)
-    later = np.arange(len(change)) + int(pauses.PAUSE_S * fps) * np.searchsorted(cuts, np.arange(len(change)), side="right")
+    later = np.arange(len(change)) + int(REST_S * fps) * np.searchsorted(cuts, np.arange(len(change)), side="right")
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     if vid in DOUBLES:
         people = pauses.waiting(people, later[np.r_[0, cuts]], fps)

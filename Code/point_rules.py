@@ -13,7 +13,8 @@ OTHER = {"near": "far", "far": "near"}
 CHAIN_S = 10.0              # play that starts again this soon after a lone serve, with no new line-up, still belongs to that
                             # point, nearly always; a ball or two hit this soon after a point is just knocked back
 REST_S = 4.5                # the next point starts no sooner than this: until then it is still the same rally
-SECOND_SERVE_S = 20.0       # a second serve comes this soon after a fault that was seen
+SECOND_SERVE_S = 17.0       # a second serve comes this soon after a fault that was seen: 5-12 s in the hand-timed match, a bit
+                            # longer when the ball has to be fetched; the next point mostly came after 20 s
 PERHAPS_FAULT_S = 14.0      # ... and this soon after a serve that only may have been one: all 88 seen second serves did, while
                             # the next point nearly always starts later
 SHORT_S = 2.5               # a piece this short can be a missed serve
