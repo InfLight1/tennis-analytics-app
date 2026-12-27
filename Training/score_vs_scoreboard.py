@@ -29,6 +29,17 @@ NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "hjDXclS8FCo": 0, "XD7pOGqj5AI": 1, "mqlqrA7Vk7Q": 0,
                  "oKb5BrB7vNg": 0, "YI9KjALM9q8": 1, "lUI09mQGEdA": 1, "5lNqTW9qFqs": 1, "JReOUveKesY": 0}
 
+# Read off the pictures by the players' clothes, for every match here and without looking at the app's calls (Dec 27):
+TIEBREAK_ENDS = {"6yZtZLDnrpA": "after 1, then every 4", "XD7pOGqj5AI": "after 1, then every 4",
+                 "hjDXclS8FCo": "never"}                                    # the others: every 6
+FOLLOWS_UNTIL = {"oKb5BrB7vNg": 56, "5lNqTW9qFqs": 69}      # the last point before the scoreboard loses track of the play
+
+
+def load_truth(vid):
+    """The scoreboard's points, as far as it follows the play."""
+    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
+    return truth[truth.point <= FOLLOWS_UNTIL.get(vid, len(truth))].copy()
+
 
 def _flips(a, b):
     """End switches between two scores: one after every game that leaves an odd total in its set. Counts every
@@ -41,16 +52,21 @@ def _flips(a, b):
     return flips
 
 
-def sides(truth, near0):
+def _switches(played, ends):
+    """End switches in a tiebreak by the time this many points are played."""
+    return {"never": 0, "after 1, then every 4": (played + 3) // 4}.get(ends, played // 6)
+
+
+def sides(truth, vid):
     """near row for each point, from the changeover rule."""
-    near, out = near0, []
+    near, out, ends = NEAR_AT_START[vid], [], TIEBREAK_ENDS.get(vid)
     for r in truth.itertuples():
         out.append(near)
         a, b = ast.literal_eval(r.score_before), ast.literal_eval(r.score_after)
         if a[0] != b[0] or a[2] != b[2]:                                             # a game ended
             near ^= _flips(a, b) % 2
-        elif a[0][-1] == a[2][-1] == "6" or {a[1], a[3]} - {"0", "15", "30", "40", "A"}:   # tiebreak point
-            near ^= ((int(b[1]) + int(b[3])) // 6 - (int(a[1]) + int(a[3])) // 6) % 2
+        elif a[0][-1] == a[2][-1] == "6" or {a[1], a[3], b[1], b[3]} - {"0", "15", "30", "40", "A"}:   # tiebreak point
+            near ^= (_switches(int(b[1]) + int(b[3]), ends) - _switches(int(a[1]) + int(a[3]), ends)) % 2
     return out
 
 
@@ -78,8 +94,8 @@ def _why(ev, rally):
     return f"{rally.reason}:{tail}:{inb}"
 
 
-def _match(truth, out, ev, near0):
-    near, serving = sides(truth, near0), servers(truth)
+def _match(truth, out, ev, vid):
+    near, serving = sides(truth, vid), servers(truth)
     rows, prev = [], -1
     for i, p in enumerate(truth.itertuples()):
         if pd.isna(p.winner_row):          # unexplained jump (cut video): no point to score, but keep its ends
@@ -108,12 +124,12 @@ def outcomes(run):
 
 def evaluate(vid, ev, out):
     """One row per scoreboard point: truth, the app's call, and why it made none."""
-    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
+    truth = load_truth(vid)
     truth["frame"] = (truth.time_s * APP_FPS).round().astype(int)    # truth frames count the source's fps (often 60)
     out = out[~out.reason.isin(["no_hit_detected", "between_points"])].copy()
     out["mid"] = (out.start_frame + out.end_frame) / 2
     out["called"] = out.winner.isin(["near", "far"]) & out.loser.isin(["near", "far"])
-    df = pd.DataFrame(_match(truth, out, ev, NEAR_AT_START[vid]))
+    df = pd.DataFrame(_match(truth, out, ev, vid))
     df["right"] = df.app == df.truth
     return df
 

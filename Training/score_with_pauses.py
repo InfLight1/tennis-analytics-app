@@ -166,8 +166,8 @@ def end_swaps(video, boxes, steadied, court, events):
 
 def ends_right(vid, out, after_point, fps):
     """(rallies with a winner that have the players at the right ends, all of them); right = as in the first of them."""
-    truth = pd.read_csv(ROOT / "Training" / "score_truth" / f"{vid}.csv")
-    near = score_vs_scoreboard.sides(truth, score_vs_scoreboard.NEAR_AT_START[vid])
+    truth = score_vs_scoreboard.load_truth(vid)
+    near = score_vs_scoreboard.sides(truth, vid)
     called = out[out.winner.isin(["near", "far"])].sort_values("start_frame")
     at = np.searchsorted(truth.time_s.to_numpy(float) * fps, (called.start_frame + called.end_frame) / 2)
     swaps = called.swapped if "swapped" in out else [False] * len(called)      # without it nobody changes ends (scoring.by_player)
