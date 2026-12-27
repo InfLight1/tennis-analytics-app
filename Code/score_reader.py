@@ -29,6 +29,7 @@ NO_REST = 8.0                         # s: play this soon after a point is often
 DOUBT_NO_REST, DOUBT_LONE_HIT, DOUBT_NO_LINE_UP = 0.3, 0.4, 0.1        # how often such a piece is no point, instead of EXTRA:
                                       # soon after the last one; one hit, or more, and nobody lined up to serve
 DOUBT_FAULT, DOUBT_LET = 0.5, 0.2     # soon the same player lines up on the same side again: this serve landed out, or was a let
+PLAYED_ON = 4                         # ... unless there were more hits than this: then it was a point (18 of 18 on the tuning matches)
 SET_OVER = 0.10                       # a set may end after an odd number of games: the count starts again
 START_LOOSE, LOOSE_OUT = 0.1, 0.05    # the video starts with a stretch without games; it is over after this point
 SAME_SPOT, SAME_ENDS = 0.8, 0.97      # the next practice serve comes from the same spot; the players stay at their ends
@@ -259,7 +260,7 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
         doubt[point] = max(EXTRA, DOUBT_NO_REST if rest[point] < NO_REST else 0,
                            0 if lined_up[point] else DOUBT_LONE_HIT if rows.n_hits.sum() == 1 else DOUBT_NO_LINE_UP)
     for (a, rows, _), (b, after, _) in zip(points, points[1:]):
-        if rest[b] <= SECOND_SERVE_S and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
+        if rest[b] <= SECOND_SERVE_S and rows.n_hits.iloc[-1] <= PLAYED_ON and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
                 and deuce.get(a) == deuce.get(b):
             doubt[a] = max(doubt[a], DOUBT_FAULT if serve_out(events, rows.rally_id.iloc[-1]) else DOUBT_LET)
             doubt[b] = EXTRA

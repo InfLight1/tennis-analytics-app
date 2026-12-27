@@ -173,7 +173,7 @@ class Score(unittest.TestCase):
         self.assertEqual((fixed.winner.drop(9) == "near").tolist(), [p["near_won"] for p in points])
 
     def test_a_serve_played_on_although_it_was_out(self):
-        """The same player lines up on the same side again: the first serve was a fault, however long they played on."""
+        """The same player lines up on the same side again: the first serve was a fault. After a long rally it was a point."""
         ev = pd.DataFrame([dict(rally_id=r, frame=f, event_type=e, player_side=s, table_x=x, table_y=y, formation=r, cut_before=False,
                                 formation_deuce=True)
                            for r, at in ((0, 0), (1, 450)) for f, e, s, x, y in
@@ -181,6 +181,7 @@ class Score(unittest.TestCase):
                             (at + 40, "hit", "far", 2300.0, 200.0), (at + 200, "bounce", "", 500.0, 200.0))])
         out = pd.DataFrame(dict(rally_id=[0, 1], point=[0, 1], n_hits=2, server="near", start_frame=[0, 450], end_frame=[200, 650]))
         self.assertEqual(score_reader.add_readings(ev, out).doubt.tolist(), [score_reader.DOUBT_FAULT, score_reader.EXTRA])
+        self.assertEqual(score_reader.add_readings(ev, out.assign(n_hits=6)).doubt.tolist(), [score_reader.EXTRA] * 2)
         self.assertFalse(score_reader.serve_out(ev, 1))
 
     def test_a_tiebreak_keeps_its_own_order_of_serves(self):
