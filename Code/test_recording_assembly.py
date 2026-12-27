@@ -13,6 +13,7 @@ Safari and Android Chrome record), cuts them into uneven pieces, and checks:
 3. One part, WebM -> readable video.
 4. A broken second part is skipped; the good part still comes through.
 5. A match over the length limit keeps its first part.
+6. An iPhone's own file (HDR picture, a second sound track only Apple can read) can be rewritten and gives a copy phones play.
 
 Needs ffmpeg on the PATH (skips otherwise). Run directly:
     python Code/test_recording_assembly.py
@@ -106,6 +107,27 @@ def long_match():
         shutil.rmtree(work, ignore_errors=True)
 
 
+def iphone_file():
+    work = tempfile.mkdtemp()
+    try:
+        src, even, watch = (os.path.join(work, n) for n in ("in.mov", "even.mp4", "watch.mp4"))
+        # adpcm_ima_qt stands in for Apple's sound: like it, an mp4 can't hold it
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=60",
+                        "-f", "lavfi", "-i", "sine", "-map", "0", "-map", "1", "-map", "1", "-t", "2", "-c:v", "libx264",
+                        "-pix_fmt", "yuv420p10le", "-color_trc", "arib-std-b67", "-c:a:0", "aac", "-c:a:1", "adpcm_ima_qt", src], check=True)
+        made = [subprocess.run(args, capture_output=True).returncode == 0
+                for args in (modal_app.to_pipeline_fps_args(src, even, "fps=30"), modal_app.watch_copy_args(src, watch))]
+
+        def streams(path):
+            return subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", path],
+                                  capture_output=True, text=True).stdout.split()
+        ok = all(made) and frames_of(even) == 60 and streams(even)[1:] == ["aac"] and streams(watch) == ["h264,yuv420p", "aac"]
+        print(f"{'PASS' if ok else 'FAIL'}  an iPhone's HDR file with a second sound track")
+        return ok
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     if not shutil.which("ffmpeg"):
         print("SKIP: ffmpeg not found")
@@ -116,5 +138,6 @@ if __name__ == "__main__":
         run_case("one part, WebM", ["webm"]),
         run_case("broken second part skipped", ["mp4", "mp4"], broken_last=True),
         long_match(),
+        iphone_file(),
     ]
     sys.exit(0 if all(results) else 1)

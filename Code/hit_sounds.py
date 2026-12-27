@@ -34,7 +34,7 @@ def loudness(video):
     pitch = np.stack([(bins >= a) & (bins < max(b, a + 1.01 * bins[1])) for a, b in zip(PITCHES, PITCHES[1:])], 1).astype(np.float32)
     shape = np.zeros(WINDOW, np.float32)
     shape[(WINDOW - 2 * STEP) // 2:][:2 * STEP] = np.hanning(2 * STEP)
-    cmd = ["ffmpeg", "-loglevel", "error", "-i", str(video), "-vn", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE),
+    cmd = ["ffmpeg", "-loglevel", "error", "-i", str(video), "-map", "0:a:0", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE),
            "-f", "f32le", "-"]                       # quiet where the sound starts late or has a hole, so time stays true
     out, rest = [], np.zeros(WINDOW // 2, np.float32)
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:

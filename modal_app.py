@@ -433,7 +433,7 @@ def _raw_boxes(p: dict):
 
 
 # cpu=16: the 3D ball flights are fitted in small batches on every core
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, timeout=3600, retries=1,  # 50-60 min videos need more than 30 min headroom
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, memory=16384, timeout=3600, retries=1,  # 50-60 min videos need more than 30 min headroom and about 11 GB
               # ANTHROPIC_API_KEY for insights.py; created with
               # `modal secret create anthropic ANTHROPIC_API_KEY=...`
               secrets=[modal.Secret.from_name("anthropic")])
@@ -635,6 +635,17 @@ WATCH_STARTED_NAME = "watch.started"
 WATCH_RETRY_S = 5400          # a start older than this is assumed to have failed
 
 
+# iPhones add a second sound track that only Apple's own apps can read ("spatial audio"): the first one is the normal one
+ONE_PICTURE_ONE_SOUND = ["-map", "0:v:0", "-map", "0:a:0?"]
+
+
+def watch_copy_args(src: str, dst: str) -> list:
+    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, *ONE_PICTURE_ONE_SOUND,
+            "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+            "-pix_fmt", "yuv420p",                    # phones can't play the 10-bit pictures an HDR video would give
+            "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", dst]
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=4.0, timeout=3600)
 def make_watch_copy_remote(job_id: str):
     import subprocess
@@ -646,10 +657,7 @@ def make_watch_copy_remote(job_id: str):
         return
     tmp = f"{p['watch_path']}.{uuid.uuid4().hex[:6]}.mp4"
     started = time.time()
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", p["video_path"],
-                        "-vf", "scale=-2:720", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-                        "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", tmp],
-                       capture_output=True, text=True)
+    r = subprocess.run(watch_copy_args(p["video_path"], tmp), capture_output=True, text=True)
     if r.returncode != 0 or not os.path.exists(tmp):
         print(f"[job {job_id}] watch copy failed: {r.stderr.strip()[-500:]}")
         if os.path.exists(tmp):
@@ -750,7 +758,7 @@ PIPELINE_FPS_MARGIN = 10      # 25-40 fps videos run as they are
 
 
 def to_pipeline_fps_args(src: str, dst: str, video_filter: str) -> list:
-    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:v:0", "-map", "0:a?",
+    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, *ONE_PICTURE_ONE_SOUND,
             "-vf", video_filter, "-c:v", "libx264", "-preset", "superfast", "-crf", "17",
             "-c:a", "copy", "-movflags", "+faststart", dst]
 
@@ -1220,7 +1228,7 @@ def _to_video(src: str, dst: str, seconds=None):
     import cv2
     for fmt in (["-movflags", "+faststart", "-f", "mp4"], ["-f", "matroska"]):
         r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts",
-                            *_src_args(src), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                            *_src_args(src), *ONE_PICTURE_ONE_SOUND, "-c", "copy",
                             *(["-t", str(seconds)] if seconds else []), *fmt, dst],
                            capture_output=True, text=True)
         if r.returncode == 0:
