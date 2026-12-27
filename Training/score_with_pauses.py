@@ -71,8 +71,8 @@ def near_moved(players, court, i):
 
 
 def doubles_cuts(change, players, court):
-    """Frames where nearly the whole change of 5 frames comes at once and the near players jump (with nobody near: where it
-    comes far faster than usual, counting repeated pictures before it)."""
+    """Frames where nearly the whole change of 5 frames comes at once, and it is far more than in any frame around it or the
+    near players jump (with nobody near: where it comes far faster than usual, counting repeated pictures before it)."""
     step, over = change.T
     repeated = step < 0.12 * np.maximum(over, 3)
     run = np.zeros(len(step), int)                      # repeated pictures right before this one
@@ -83,6 +83,9 @@ def doubles_cuts(change, players, court):
     found = []
     for i in range(12, len(step) - 12):
         if step[i] <= 5 or step[i] < step[i - 10:i + 11].max() or step[i] <= 0.75 * max(over[i], 1):
+            continue
+        if step[i] > 8 and step[i] > 3 * max(step[i - 10:i].max(), step[i + 1:i + 11].max()):
+            found.append(i)
             continue
         around = np.r_[speed[i - 10:i], speed[i + 1:i + 11]]
         usual = max(np.nanpercentile(around, 75), 1) if np.isfinite(around).any() else 1
