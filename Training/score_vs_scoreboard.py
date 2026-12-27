@@ -26,7 +26,8 @@ NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0,      # scoreboard row on the near side at the first point (checked by eye)
                  "5fTw6ytQS60": 0, "7xlUkHCd-gU": 1, "bls_gnuo6bQ": 0, "Nt-0qipdSfk": 0, "y5mLcMDKhA": 1,
                  "lTyVR5LnRr8": 1, "JjTnY3O61Jw": 1,          # ... and by who served (57 of 66 and 32 of 51 agree)
-                 "hjDXclS8FCo": 0, "XD7pOGqj5AI": 1, "mqlqrA7Vk7Q": 0}
+                 "hjDXclS8FCo": 0, "XD7pOGqj5AI": 1, "mqlqrA7Vk7Q": 0,
+                 "oKb5BrB7vNg": 0, "YI9KjALM9q8": 1, "lUI09mQGEdA": 1, "5lNqTW9qFqs": 1, "JReOUveKesY": 0}
 
 
 def _flips(a, b):

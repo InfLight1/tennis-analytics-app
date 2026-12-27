@@ -34,7 +34,11 @@ PLAIN = {"Zi5lvqmDCoM_s1": dict(rows=((25, 95), (108, 175)), dot=(220, 246), dig
          "lTyVR5LnRr8": dict(rows=((22, 64), (70, 110)), dot=(336, 362), digits=376, tall=(13, 34)),
          "JjTnY3O61Jw": dict(rows=((24, 74), (80, 130)), dot=(314, 342), digits=366, tall=(18, 38)),
          "7xlUkHCd-gU": dict(rows=((22, 62), (68, 110)), dot=(310, 336), digits=354, tall=(13, 34)),
-         "hjDXclS8FCo": dict(rows=((25, 95), (108, 175)), dot=(254, 284), digits=320, tall=(24, 45), any_points=True)}
+         "hjDXclS8FCo": dict(rows=((25, 95), (108, 175)), dot=(254, 284), digits=320, tall=(24, 45), any_points=True),
+         "oKb5BrB7vNg": dict(rows=((30, 86), (96, 152)), dot=(290, 318), digits=330, tall=(18, 38)),
+         "lUI09mQGEdA": dict(rows=((28, 72), (78, 122)), dot=(322, 350), digits=370, tall=(13, 34), ends=472),
+         "5lNqTW9qFqs": dict(rows=((28, 72), (78, 122)), dot=(322, 350), digits=370, tall=(13, 34)),
+         "YI9KjALM9q8": dict(rows=((35, 100), (112, 175)), dot=(268, 296), digits=335, tall=(24, 45))}
 # Boards with a yellow games box and white points beside it: rows, serve dot (white, or black off the panel),
 # games box and points box.
 BOXED = {"y5mLcMDKhA": dict(rows=((776, 838), (854, 918)), dot=(180, 205), games=(541, 604), points=(612, 706)),
@@ -44,6 +48,8 @@ BOXED = {"y5mLcMDKhA": dict(rows=((776, 838), (854, 918)), dot=(180, 205), games
 # Boards with one column per set: rows, serve dot, panel colour (hue from, to, x from, to), points and set columns with how
 # their digits stand out (white, light or dark). Each has its own font.
 COLUMNS = {"XD7pOGqj5AI": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318, 342), panel=(60, 85, 400, 560), points=(350, 390, "dark"),
+                               sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
+           "JReOUveKesY": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318, 342), panel=(60, 85, 400, 560), points=(350, 390, "dark"),
                                sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
            "mqlqrA7Vk7Q": dict(font="tq", rows=((65, 142), (149, 222)), dot=(70, 104), panel=(85, 100, 488, 562), points=(572, 672, "white"),
                                sets=((360, 420, "light"), (424, 482, "light"), (490, 560, "white")), tall=(34, 64))}
@@ -148,11 +154,12 @@ def digits_in(mask, tall, tpl, unknown, x0=0, gap=4):
 def read_plain_row(img, hsv, board, row, tpl, unknown):
     """read_row for SwingVision's board. Its digits get their own templates, one per digit ("sv0" to "sv9")."""
     y0, y1 = (y - PLAIN_BOARD[1] for y in board["rows"][row])
+    d0, d1 = board["dot"]
     if hsv[8:14, 60:340, 2].mean() > 110:               # no dark panel
         return None
-    d0, d1 = board["dot"]
     for level in board.get("levels", (170, 150, 135, 195)):                  # thin strokes fade when a bright sky shows through the panel
         white = ((hsv[y0:y1, :, 2] > level) & (hsv[y0:y1, :, 1] < 60)).astype(np.uint8)
+        white[:, board.get("ends", white.shape[1]):] = 0      # trees in the sun beside the panel
         numbers = digits_in(white, board["tall"], tpl, unknown, board["digits"])
         if not numbers or len(numbers) < 2:
             continue
