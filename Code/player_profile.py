@@ -48,6 +48,9 @@ PLAYERS = ("player_1", "player_2")
 # pattern -- shown as "not enough data yet", never as a headline.
 MIN_OCCURRENCES = 2
 MIN_SAMPLE = 4
+# Why these points were lost was not seen (a miss in an unknown direction; a shot not returned, without a cause from
+# _beaten_by), so nobody can practise them: they rank behind everything that can be.
+UNCLEAR = ("errors_unclassified", "opponent_winners")
 TOP_N = 3
 RETURN_SHOTS = 2            # a point the receiver lost within this many shots ended on the return
 OUT_OF_REACH_CM = 300.0     # a ball passing this far from the player's last contact is lost twice as often as a closer one
@@ -571,9 +574,8 @@ def _patterns(s):
         out = []
         for tier in ("headline", "context"):
             t = [p for p in lst if p["tier"] == tier]
-            # A miss whose direction was never seen can't be practised: it ranks behind everything that can.
             ranked = sorted([p for p in t if not p["low_sample"]],
-                            key=lambda p: (p["id"] == "errors_unclassified", -p["points"], -p["occurrences"]))
+                            key=lambda p: (p["id"] in UNCLEAR, -p["points"], -p["occurrences"]))
             for i, p in enumerate(ranked):
                 p["rank"] = i + 1
                 p["top"] = tier == "headline" and i < TOP_N

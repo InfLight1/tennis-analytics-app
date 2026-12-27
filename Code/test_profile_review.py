@@ -163,6 +163,15 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result["review"]["uncertain_serve"][0]["rally_id"], 3)
         self.assertNotIn("review", profile.build_profiles(events))
 
+    def test_what_nobody_can_practise_is_never_the_first_fix(self):
+        s = {"points_lost": 20, "points_won": 0, "won_by": {"winners": 0, "aces": 0, "opponent_errors": 0},
+             "lost_by": {"own_errors": {"unclassified": 8, "net": 3}, "missed_returns": 0, "opponent_winners": 9,
+                         "beaten_by": {"opponent_at_net": 2}},
+             "serve": {"double_faults": 0, "first_serves": 0, "points_served": 0}, "return": {"return_points": 0},
+             "rally_length": {b: {"played": 0, "won": 0} for b in ("short", "long")}}
+        self.assertEqual([p["id"] for p in profile._patterns(s)[0]],
+                         ["errors_net", "opponent_at_net", "errors_unclassified", "opponent_winners"])
+
 
 if __name__ == "__main__":
     unittest.main()
