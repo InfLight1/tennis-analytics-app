@@ -135,13 +135,13 @@ def waiting(players, starts, fps):
     return pd.concat([players, *held], ignore_index=True).sort_values("frame", kind="stable").reset_index(drop=True)
 
 
-def end_swaps(video, boxes, steadied, court, events, fps):
+def end_swaps(video, boxes, steadied, court, events):
     """{rally: swapped} by the outfits, as the app does it. events: in the video's own frames, like the boxes."""
     feet = np.c_[(steadied.x1 + steadied.x2) / 2, steadied.y2].astype(float)[:, None]
     ground = cv2.perspectiveTransform(feet, court)[:, 0]
     boxes, steadied = (d.assign(type="player") for d in (boxes, steadied))
     return player_appearance.rally_end_swaps(video, boxes.assign(table_x=ground[:, 0], table_y=ground[:, 1]), events,
-                                             player_appearance.people_on_court(steadied, court), fps)
+                                             player_appearance.people_on_court(steadied, court))
 
 
 def ends_right(vid, out, swaps, after_point, fps):
@@ -193,7 +193,7 @@ def main():
     unpaused = lambda frames: np.searchsorted(later, frames, side="right") - 1       # back to the video's own frames
     filmed = events.assign(frame=unpaused(events.frame))
     filmed.to_csv(a.run / "events_with_pauses.csv", index=False)                    # for train_hit_sounds.py
-    swaps = end_swaps(video, boxes, steadied, court, filmed, fps)
+    swaps = end_swaps(video, boxes, steadied, court, filmed)
     out = rally_outcomes.rally_outcomes(events, fps, swaps)
     for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
         out[k] = unpaused(out[k])

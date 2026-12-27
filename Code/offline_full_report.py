@@ -84,7 +84,7 @@ def main():
         on_court = player_appearance.people_on_court(seen, np.load(a.matrix))
         if camera:                       # shirts are cut out of the video itself
             seen = camera_steady.steady(seen, *camera, fps, frame_w, a.frame_height, undo=True)
-        swaps = player_appearance.rally_end_swaps(a.video, seen, resolved, on_court, fps)
+        swaps = player_appearance.rally_end_swaps(a.video, seen, resolved, on_court)
     outcomes = rally_outcomes.rally_outcomes(resolved, fps=a.fps or config.TRACKER_FRAME_RATE, end_swaps=swaps)
     per_point = scoring.by_player(outcomes, swaps)
     stable_labels = {int(r.rally_id): {"near": r.near_player, "far": r.far_player} for r in per_point.itertuples()}
