@@ -59,7 +59,9 @@
 .waiting .bad{color:var(--lost)}
 .waiting button.link{border:0;background:none;padding:0;font:inherit;font-weight:600;color:inherit;cursor:pointer}
 .matches{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}
-.match{display:grid;gap:8px;height:100%;align-content:start}
+.match{position:relative;display:grid;gap:8px;height:100%;align-content:start}
+.match .who a::after{content:"";position:absolute;inset:0}    /* a tap anywhere on the card opens the report */
+.match .tags button{position:relative}
 .match .who{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
 .match .who a{font-size:1.1rem;font-weight:700;text-decoration:none;overflow-wrap:anywhere}
 .match .who a:hover{text-decoration:underline}
