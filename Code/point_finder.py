@@ -13,7 +13,6 @@ import config
 import court_camera
 import hit_sounds
 import next_court
-import phone_colour
 import point_rules
 import serve_formation
 import video_cuts
@@ -90,9 +89,7 @@ def _picture(video, seconds):
         cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
     ok, image = cap.read()
     cap.release()
-    if not ok:
-        return None
-    return phone_colour.normal(image) if phone_colour.is_hdr(video) else image
+    return image if ok else None        # HDR too: in normal colour the white lines stand out less from a sunny court
 
 
 def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1, doubles=False):

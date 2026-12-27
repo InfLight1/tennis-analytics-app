@@ -227,7 +227,7 @@ PLAYER_ID_OFFSET_PER_CHUNK = 100_000  # keeps ByteTrack ids unique across chunks
 @app.function(image=gpu_image, gpu=DETECTION_GPU, cpu=4.0, volumes={VOLUME_PATH: volume}, timeout=3600, retries=2)
 def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: str,
                         start_frame: int, end_frame: int, chunk_idx: int,
-                        write_output: bool = True, hdr: bool = False) -> dict:
+                        write_output: bool = True) -> dict:
     import sys
     import time
     import pandas as pd
@@ -244,7 +244,7 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
     balls, players = detection.detect_chunk(
         p["video_path"], f"{MODELS_DIR}/{ball_model_name}", f"{MODELS_DIR}/{player_model_name}",
         start_frame, end_frame, player_track_id_offset=chunk_idx * PLAYER_ID_OFFSET_PER_CHUNK,
-        matrix=matrix, hdr=hdr,
+        matrix=matrix,
     )
     seconds = time.time() - t0
     if write_output:
@@ -327,7 +327,6 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
     if "/root/Code" not in sys.path:
         sys.path.insert(0, "/root/Code")
     import detection_merge
-    import phone_colour
 
     volume.reload()
     p = _job_paths(job_id)
@@ -343,9 +342,8 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
             os.remove(old)
     volume.commit()
     camera = camera_path_remote.spawn(job_id)
-    hdr = phone_colour.is_hdr(p["video_path"])
     stats = list(detect_chunk_remote.starmap(
-        [(job_id, ball_model_name, player_model_name, s, e, i, True, hdr) for i, (s, e) in enumerate(chunks)]
+        [(job_id, ball_model_name, player_model_name, s, e, i) for i, (s, e) in enumerate(chunks)]
     ))
     t_detect = time.time() - t0
     try:

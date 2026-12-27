@@ -1,7 +1,8 @@
-"""iPhones film in HDR (HLG) unless that is switched off. Read as normal video, such a picture is flat and dark: on one match
-the ball finder missed 7% of the balls it sees in normal colour, and the outfits were at the edge of looking the same.
+"""iPhones film in HDR (HLG) unless that is switched off. Read as normal video, such a picture is flat and dark.
 
-normal() puts brightness and colour back. Everything that looks at a video's colours goes through it when is_hdr() says so."""
+normal() puts brightness and colour back, for telling the outfits apart and for the clips. Not for the camera step: the white
+lines can't get brighter, a sunny court does, and then the lines no longer stand out (70 -> 48 of 103 winners right on a real
+HDR match). Not for the ball finder either: no better there on the same match (66 right)."""
 import subprocess
 
 import cv2

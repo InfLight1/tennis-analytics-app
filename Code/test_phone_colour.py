@@ -1,4 +1,4 @@
-"""An iPhone's HDR video looks like the normal one to everything that reads its colours. Needs ffmpeg."""
+"""An iPhone's HDR video looks like the normal one to whatever reads its colours. Needs ffmpeg."""
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 
 import calibration
-import motion_frames
 import phone_colour
 import player_appearance
 import point_finder
@@ -43,26 +42,18 @@ class HdrVideo(unittest.TestCase):
         self.assertFalse(phone_colour.is_hdr(self.plain))
         self.assertFalse(phone_colour.is_hdr(Path(self.dir.name) / "missing.mp4"))
 
-    def ball_stands_out(self, video, hdr):
-        grey = next(motion_frames.read_frames(cv2.VideoCapture(str(video)), None, 1, hdr))[1][:, :, 1].astype(float)
-        return grey[204:208, 404:408].mean() - grey[170:190, 380:430].mean()
+    def test_the_court_is_measured_on_the_picture_as_filmed(self):
+        """On a real HDR match the corrected picture put the phone at 89 cm instead of 274, and 48 points right instead of 70."""
+        raw = cv2.VideoCapture(str(self.hdr)).read()[1]
+        self.assertTrue((point_finder._picture(self.hdr, 0) == raw).all())
+        self.assertTrue((calibration.extract_calibration_frame(self.hdr) == raw).all())
 
-    def test_the_ball_stands_out_again(self):
-        plain, flat, fixed = self.ball_stands_out(self.plain, False), self.ball_stands_out(self.hdr, False), self.ball_stands_out(self.hdr, True)
-        self.assertLess(flat, 0.85 * plain)
-        self.assertGreater(fixed, 0.88 * plain)
-
-    def test_every_picture_looks_more_normal(self):
-        plain = cv2.VideoCapture(str(self.plain)).read()[1].astype(float)
-        off = {"as stored": cv2.VideoCapture(str(self.hdr)).read()[1], "court marking": calibration.extract_calibration_frame(self.hdr),
-               "3D camera": point_finder._picture(self.hdr, 0.5)}
+    def test_the_small_copy_looks_more_normal(self):
+        plain, flat = (cv2.VideoCapture(str(v)).read()[1].astype(float) for v in (self.plain, self.hdr))
         small = Path(self.dir.name) / "small.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(self.hdr), "-vf", phone_colour.FILTER, "-pix_fmt", "yuv420p", str(small)], check=True)
         self.assertFalse(phone_colour.is_hdr(small))
-        off["small copy"] = cv2.VideoCapture(str(small)).read()[1]
-        off = {name: np.abs(picture - plain).mean() for name, picture in off.items()}
-        for name in ("court marking", "3D camera", "small copy"):
-            self.assertLess(off[name], 0.8 * off["as stored"], name)
+        self.assertLess(np.abs(cv2.VideoCapture(str(small)).read()[1] - plain).mean(), 0.8 * np.abs(flat - plain).mean())
 
     def test_outfits_keep_their_colour(self):
         people = pd.DataFrame([dict(frame=f, far=far, x1=100, y1=100, x2=160, y2=220) for f in range(8) for far in (False, True)])
