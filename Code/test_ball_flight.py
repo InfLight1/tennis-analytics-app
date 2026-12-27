@@ -364,6 +364,39 @@ class BallFlight(unittest.TestCase):
                                  y1=at_net[1] - 7, x2=at_net[0] + 7, y2=at_net[1] + 7, confidence=0.8))
         self.assertEqual(self._ends(pd.concat([lost, rest], ignore_index=True), people, cam)[-1], "net")
 
+    def test_a_ball_that_dribbles_down_the_net_did_not_land_behind_it(self):
+        """The last shot seems to come down just past the net. Where the ball rolls afterwards tells on which side it is."""
+        cam = phone()
+        balls, people, times = scene(cam, [((30, 560, 90), (1260, 500, 3.3), 26)])
+        for rolls, last in (((1175, 1120), "net"), ((1270, 1400), "bounce")):
+            path = np.c_[np.linspace(*rolls, 40), np.full(40, 500), np.full(40, 3.3)]
+            seen = pd.concat([balls[balls.frame <= times[-1]], boxes(cam, path, times[-1] + 2)], ignore_index=True)
+            self.assertEqual(self._ends(seen, people, cam)[-2:], ["hit", last], rolls)
+
+    def test_which_side_of_the_net_the_ball_lies_on(self):
+        cam = phone()
+
+        def stayed(side, x, rolls, frames=40, across=500, before=0):
+            path = np.c_[np.linspace(*rolls, frames), np.linspace(500, across, frames), np.full(frames, 3.3)]
+            balls = boxes(cam, path, 102)
+            if before:
+                balls = pd.concat([boxes(cam, np.tile(path[0], (before, 1)), 102 - before), balls])
+
+            class Seen:
+                fps, every = FPS, (balls.frame.to_numpy(), balls[["pixel_x", "pixel_y"]].to_numpy())
+            Seen.cam = cam
+            return ball_flight.stayed_on_own_side(Seen, side, 100, x, 500)
+
+        self.assertTrue(stayed("near", 1260, (1175, 1120)))
+        self.assertTrue(stayed("far", 1120, (1200, 1260)))
+        self.assertFalse(stayed("near", 1260, (1270, 1400)))                 # it went over
+        self.assertFalse(stayed("far", 1120, (1110, 1000)))
+        self.assertFalse(stayed("near", 1260, (1175, 1120), frames=8))        # hardly seen
+        self.assertFalse(stayed("near", 1260, (1175, 1120), across=100))      # rolls away too fast: another ball
+        self.assertFalse(stayed("near", 1800, (1175, 1120)))                  # that shot was far over the net
+        self.assertTrue(stayed("near", 1260, (1160, 1160)))
+        self.assertFalse(stayed("near", 1260, (1160, 1160), before=60))       # that ball lay there all the time
+
     @staticmethod
     def _ends(balls, people, cam):
         return point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS).event_type.tolist()

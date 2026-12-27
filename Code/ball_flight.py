@@ -51,6 +51,9 @@ P = dict(                # every tunable number
     lost_s=2.0, c_lost=10.0,             # a rally may go on this soon after a shot nobody could follow
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
     at_net=4,            # frames: an unseen flight ends in the net only if a ball is then seen there this long
+    own_side=0.4, own_boxes=10, own_speed=100.0, own_past=450.0, own_still=10.0,     # a ball that dribbles down the net
+    # (stayed_on_own_side): share and number of the balls seen on the hitter's side of it, how far it gets (4K px per s), how far
+    # past the net it "landed" (cm), and how close to a box from before the shot is that same ball (4K px)
     c_hit_end=5.0,       # rally ending on a hit
     prior_w=0.5,
     border_px=3.1,                       # what a box adds to the ball at least: for the loose first sort only (over_our_court)
@@ -365,8 +368,10 @@ def candidate_times(f, px, when):
 class Flights:
     """Linear fit: parameters p0(3), v0(3), extra vertical acceleration(1)."""
 
-    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0, late=None, off=None):
+    def __init__(self, cam, boxes, fps, players, setups=None, at_net=(), servers=None, alley=0.0, late=None, off=None,
+                 every=None):
         self.at_net = np.asarray(at_net, int)
+        self.every = every                                   # frames and pixels of every box, also of balls lying still
         self.off = off                                       # from out_of_reach
         self.setups = setups
         f, px, valid, linked, size = boxes
@@ -871,10 +876,45 @@ def frames_at_net(cam, cands, conf=0.15, alley=0.0):
     return np.unique(f[at])
 
 
+def _every_box(cands, conf=0.05):
+    """(frames, pixels) of every ball box, in order"""
+    c = cands[cands.confidence >= conf].dropna(subset=["pixel_x"]).sort_values("frame", kind="stable")
+    return c.frame.to_numpy(int), c[["pixel_x", "pixel_y"]].to_numpy(float)
+
+
 def seen_at_net(at_net, frame, fps):
     """In how many frames of the next 1.5 s is a ball low at the net?"""
     a, z = np.searchsorted(at_net, [frame + 2, frame + int(1.5 * fps)], "right")
     return z - a
+
+
+def stayed_on_own_side(fl, side, frame, x, y):
+    """Does the ball that "landed" just past the net then lie on the hitter's own side of it? Then it hit the net and
+    dribbled down. A ball lying at the near side shows below the foot of the net in the picture, one behind it above.
+    Balls that lay there before, from a missed serve for example, do not count."""
+    if fl.every is None or not -1 < (x - NET_X) * (1 if side == "near" else -1) < P["own_past"]:
+        return False
+    f, px = fl.every
+    pos, last, path = fl.cam.project([[x, y, R_BALL]])[0][0], frame, []
+    old = px[slice(*np.searchsorted(f, [frame - 2 * fl.fps, frame - 0.3 * fl.fps]))]
+    a, z = np.searchsorted(f, [frame, int(frame + 1.6 * fl.fps) + 1])
+    for t in np.unique(f[a:z]):
+        k = np.arange(*np.searchsorted(f, [t, t + 1]))
+        lay = (np.linalg.norm(px[k][:, None] - old, axis=2) < P["own_still"]).sum(1) >= 3
+        off = np.where(lay, np.inf, np.linalg.norm(px[k] - pos, axis=1))
+        if off.min() < min(60 + 45 * (t - last), 400):
+            pos, last = px[k[off.argmin()]], t
+            if t > frame + 0.1 * fl.fps:
+                path.append((t, *pos))
+    if len(path) < P["own_boxes"]:
+        return False
+    path = np.array(path)
+    if np.linalg.norm(path[-1, 1:] - path[0, 1:]) > P["own_speed"] * max((path[-1, 0] - path[0, 0]) / fl.fps, 0.1):
+        return False
+    line = fl.cam.project(np.c_[np.full(41, NET_X), np.linspace(-300, COURT_W + 300, 41), np.zeros(41)])[0]
+    order = np.argsort(line[:, 0])
+    below = path[:, 2] - np.interp(path[:, 1], line[order, 0], line[order, 1])
+    return (below > -6).mean() > P["own_side"] if side == "near" else bool((below < 0).all())
 
 
 def _join_sigma(t):
@@ -1170,6 +1210,9 @@ def to_rows(rallies, fl):
                 ev.append(dict(frame=fr, event_type=kind, player_side="", table_x=x, table_y=y, estimated=True,
                                pos_source="fitted", pos_offset_frames=0.0, shot_type="", sigma_x=sg[0], sigma_y=sg[1],
                                in_bounds=_in_bounds(np.array([x, y]), sg, fl.alley) if kind == "bounce" else np.nan))
+        if len(ev) > 1 and ev[-1]["event_type"] == "bounce" and ev[-2]["event_type"] == "hit" and \
+                stayed_on_own_side(fl, ev[-2]["player_side"], ev[-1]["frame"], ev[-1]["table_x"], ev[-1]["table_y"]):
+            ev[-1].update(event_type="net", table_x=NET_X, table_y=np.nan, sigma_x=np.nan, sigma_y=np.nan, in_bounds=np.nan)
         if _bounced_before_serving(ev):
             continue
         rid += 1
@@ -1309,7 +1352,8 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sou
         times = candidate_times(f[c], px[c], f[c] + late[f[c]])
         if len(times) > 1:
             stretches.append((Flights(cam, tuple(v[a:z] for v in boxes), fps, pl, setups, **who), times))
-    whole = Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)), **who)
+    whole = Flights(cam, boxes, fps, pl, at_net=frames_at_net(cam, candidates, alley=who.get("alley", 0.0)),
+                    every=_every_box(candidates), **who)
     P.update(_measure_ball_size(workers, stretches))
     with _helpers(workers, stretches) as share:
         solved = _solve(share, stretches)
