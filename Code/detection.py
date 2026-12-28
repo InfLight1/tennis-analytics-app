@@ -348,13 +348,13 @@ def detect_chunk(
     ball_candidates, player_rows = [], []
     frame_num = start_frame
     try:
-        for frame, r, pr in both_models(ball_model, player_model, wanted, config.BALL_LINK_CONF_MIN, ball_imgsz, precision):
+        for frame, r, pr in both_models(ball_model, player_model, wanted, config.BALL_KEEP_CONF, ball_imgsz, precision):
             found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
             if zoom_box:
                 if far_model is not None:
                     found = [(b, c) for b, c in found if not in_box((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, zoom_box)]
                 found += far_zoom_boxes(far_model or ball_model, frame, zoom_box, [b for b, _ in found],
-                                        config.BALL_LINK_CONF_MIN, precision)
+                                        config.BALL_KEEP_CONF, precision)
             for box, conf in found:
                 x1, y1, x2, y2 = (v * scale for v in box)
                 ball_candidates.append({

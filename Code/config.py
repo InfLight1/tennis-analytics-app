@@ -163,7 +163,8 @@ BALL_FAR_ZOOM_IMGSZ = 1280
 # covers the far-court box; the main model keeps the rest of the frame (main model is better on near balls).
 BALL_FAR_MODEL_PATH = None
 BALL_LINK_TUNED_WIDTH = 3840          # the BALL_LINK_*_PX settings below were tuned on 4K; ball_linker scales them to the video's width
-BALL_LINK_CONF_MIN = 0.15            # model detections below this are ignored; static clutter is removed separately
+BALL_KEEP_CONF = 0.05                # every detection above this is kept: ball_flight.py also looks at faint ones
+BALL_LINK_CONF_MIN = 0.15            # the linker ignores detections below this; static clutter is removed separately
 BALL_LINK_STATIC_WINDOW = 10         # frames either side to look for a repeat at the same spot
 BALL_LINK_STATIC_RADIUS_PX = 6       # "same spot"
 BALL_LINK_STATIC_MIN_HITS = 6        # repeats within the window -> static clutter (a real ball repeats at most ~1-3x)

@@ -51,7 +51,7 @@ P = dict(                # every tunable number
     lost_s=2.0, c_lost=10.0,             # a rally may go on this soon after a shot nobody could follow
     c_over_tape=12.0,    # a net call although the ball is seen above the tape right afterwards
     at_net=4,            # frames: an unseen flight ends in the net only if a ball is then seen there this long
-    own_side=0.4, own_boxes=10, own_speed=100.0, own_past=450.0, own_still=10.0,     # a ball that dribbles down the net
+    own_side=0.4, own_boxes=10, own_speed=150.0, own_past=450.0, own_still=10.0,     # a ball that dribbles down the net
     # (stayed_on_own_side): share and number of the balls seen on the hitter's side of it, how far it gets (4K px per s), how far
     # past the net it "landed" (cm), and how close to a box from before the shot is that same ball (4K px)
     c_hit_end=5.0,       # rally ending on a hit
@@ -876,7 +876,7 @@ def frames_at_net(cam, cands, conf=0.15, alley=0.0):
     return np.unique(f[at])
 
 
-def _every_box(cands, conf=0.05):
+def _every_box(cands, conf=config.BALL_KEEP_CONF):
     """(frames, pixels) of every ball box, in order"""
     c = cands[cands.confidence >= conf].dropna(subset=["pixel_x"]).sort_values("frame", kind="stable")
     return c.frame.to_numpy(int), c[["pixel_x", "pixel_y"]].to_numpy(float)
