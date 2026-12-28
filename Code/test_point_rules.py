@@ -2,6 +2,7 @@ import unittest
 
 import pandas as pd
 
+import point_rules
 import rally_outcomes
 
 
@@ -25,6 +26,38 @@ RETURN_IN = ("bounce", "", 200.0, 400.0, True)
 def decide(*rallies):
     out = rally_outcomes.rally_outcomes(pd.DataFrame(sum(rallies, [])), fps=30)
     return out.assign(winner=out.winner.astype(object).where(out.winner.notna(), None))
+
+
+def last_touch(*events, doubles=False):
+    """What is left of one rally once touches of a dead ball are gone."""
+    left = point_rules.without_dead_touches(pd.DataFrame(rally(1, 100, events, 0)), doubles)
+    return [(k, s) for k, s in zip(left.event_type, left.player_side)]
+
+
+class DeadTouches(unittest.TestCase):
+    NEAR_BACK, NEAR_VOLLEY = ("hit", "near", 0.0, 400.0, None), ("hit", "near", 900.0, 400.0, None)
+
+    def test_a_ball_hit_back_after_it_landed_out_is_not_the_last_shot(self):
+        play = [SERVE, SERVE_IN, RETURN, RETURN_OUT]
+        self.assertEqual(last_touch(*play, self.NEAR_BACK), last_touch(*play))
+        self.assertEqual(len(last_touch(SERVE, SERVE_IN, RETURN, RETURN_IN, self.NEAR_BACK)), 5)      # it was in: a real shot
+
+    def test_a_ball_stopped_in_the_air_at_the_baseline_is_not_a_shot(self):
+        play = [SERVE, SERVE_IN, RETURN]
+        self.assertEqual(last_touch(*play, self.NEAR_BACK), last_touch(*play))
+        self.assertEqual(len(last_touch(*play, self.NEAR_VOLLEY)), 4)                                 # a volley at the net is
+
+    def test_a_shot_that_landed_is_kept(self):
+        self.assertEqual(len(last_touch(SERVE, SERVE_IN, RETURN, RETURN_OUT, self.NEAR_BACK, SERVE_IN)), 6)
+
+    def test_the_same_team_twice_in_a_row(self):
+        play = [SERVE, SERVE_IN, RETURN]
+        self.assertEqual(last_touch(*play, RETURN, RETURN_OUT, doubles=True), last_touch(*play))
+        self.assertEqual(len(last_touch(*play, RETURN, RETURN_OUT)), 5)                               # singles: left alone
+
+    def test_a_lone_serve_stays(self):
+        self.assertEqual(last_touch(SERVE), [("hit", "near")])
+        self.assertEqual(last_touch(SERVE, SERVE_LONG, RETURN), last_touch(SERVE, SERVE_LONG))        # a fault, hit back
 
 
 class PointRules(unittest.TestCase):

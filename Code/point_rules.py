@@ -13,8 +13,8 @@ OTHER = {"near": "far", "far": "near"}
 CHAIN_S = 10.0              # play that starts again this soon after a lone serve, with no new line-up, still belongs to that
                             # point, nearly always; a ball or two hit this soon after a point is just knocked back
 REST_S = 4.5                # the next point starts no sooner than this: until then it is still the same rally
-SECOND_SERVE_S = 17.0       # a second serve comes this soon after a fault that was seen: 5-12 s in the hand-timed match, a bit
-                            # longer when the ball has to be fetched; the next point mostly came after 20 s
+SECOND_SERVE_S = 26.0       # a second serve comes this soon after a fault that was seen: mostly 5-12 s, up to 29 s when the ball
+                            # has to be fetched. The next point is served from the other side
 PERHAPS_FAULT_S = 14.0      # ... and this soon after a serve that only may have been one: all 88 seen second serves did, while
                             # the next point nearly always starts later
 SHORT_S = 2.5               # a piece this short can be a missed serve
@@ -26,6 +26,7 @@ SAME_SPOT_CM = 75.0         # after a point the server changes sides, so the sam
 SEEN_LITTLE = 0.4           # the ball is in fewer of the frames after the last hit than this: the ending is a guess
 SPOT_KNOWN_CM = 400.0       # a landing spot this uncertain (one sigma) cannot say in or out
 SERVE_DEPTH_CM = 150.0      # a serve is hit no further than this inside the baseline
+VOLLEY_CM = 640.0           # nobody plays a volley further from the net than this: a ball stopped or tapped there is dead
 FAULT_SEEN = ("first_serve_fault", "serve_fault_unconfirmed")      # reasons
 NOT_SEEN = "not_seen"       # reason: a point was played, but only its serve was seen
 
@@ -33,6 +34,35 @@ NOT_SEEN = "not_seen"       # reason: a point was played, but only its serve was
 def _behind_baseline(hit):
     x = hit["table_x"]
     return x < SERVE_DEPTH_CM if hit["player_side"] == "near" else x > config.TABLE_W - SERVE_DEPTH_CM
+
+
+def without_dead_touches(events, doubles=False):
+    """Players tap the ball back, stop it or knock it away once the point is over. Such a touch at the end of a rally is not
+    its last shot: the rally ended with the ball before it."""
+    dead = []
+    for _, g in events.sort_values("frame", kind="stable").groupby("rally_id"):
+        while _dead_touch(g, doubles):
+            last = max(i for i, k in enumerate(g.event_type) if k == "hit")
+            dead += g.index[last:].tolist()
+            g = g.iloc[:last]
+    return events.drop(index=dead).reset_index(drop=True)
+
+
+def _dead_touch(g, doubles):
+    """Was the ball already dead at the last hit of this rally (g: its events in order)?"""
+    hits = [i for i, k in enumerate(g.event_type) if k == "hit"]
+    if len(hits) < 2:
+        return False
+    before, hit = g.iloc[hits[-2]], g.iloc[hits[-1]]
+    if doubles and before.player_side == hit.player_side:       # a side hits once: the second touch only stops the ball.
+        return True                                             # In singles it is as often the other player's shot, misread
+    if hits[-1] < len(g) - 1:                                   # it landed somewhere, so it was a real shot
+        return False
+    landed = g.iloc[hits[-2] + 1:hits[-1]]
+    landed = landed[landed.event_type == "bounce"]
+    if len(landed):
+        return pd.notna(landed.in_bounds.iloc[0]) and not landed.in_bounds.iloc[0]
+    return pd.notna(hit.table_x) and abs(hit.table_x - config.TABLE_W / 2) > VOLLEY_CM
 
 
 def group_pieces(events, out, fps):

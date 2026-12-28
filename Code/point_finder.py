@@ -111,7 +111,7 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
         suspects = only_cuts(suspects)
     elif doubles:
         suspects = []                # partners swap places, which looks like a cut
-    return add_formations(events, lineups, suspects)
+    return point_rules.without_dead_touches(add_formations(events, lineups, suspects), doubles)
 
 
 def _picture(video, seconds):

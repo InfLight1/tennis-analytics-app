@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 
 import config
-from point_rules import NOT_SEEN, SECOND_SERVE_S
+from point_rules import NOT_SEEN
 
 SERVICE_BOX, SINGLES_LINE, CLEARLY_OUT = 640.0, 0.0, 15.0           # cm; the court map is the singles court
 
@@ -23,12 +23,20 @@ SURE, UNSURE = 0.89, 0.62             # the winner, for calls that are not / are
 PLAYERS_CALL = 0.99                   # the winner, set by the players in the report
 SERVER, DEUCE, ENDS = 0.95, 0.90, 0.98
 MISSED, EXTRA = 0.04, 0.03            # points the app never saw; rallies that were not a point
-MISSED_SOON, MISSED_LATE = 0.002, 0.15          # the first, by the time since the last point
-SOON_S, LATE_S = 15.0, 45.0
+RESTS_S = 15.0, 45.0, 60.0            # how long nobody plays, in four classes: up to these, and longer
+REST = dict(                          # how often each class comes ...
+    point=(0.08, 0.84, 0.05, 0.03),              # after a point in the same game
+    game=(0.05, 0.75, 0.10, 0.10),               # after a game without a change of ends (some of them end a set)
+    change=(0.03, 0.30, 0.20, 0.47),             # after a game with one: most players sit down
+    extra=(0.45, 0.40, 0.05, 0.10),              # after play that was no point
+    practice=(0.35, 0.45, 0.08, 0.12),           # between practice serves
+    start=(0.05, 0.35, 0.15, 0.45),              # before the first point of the match
+    missed=(0.02, 0.33, 0.25, 0.40))             # around a point the app never saw
 NO_REST = 8.0                         # s: play this soon after a point is often a ball knocked back
 DOUBT_NO_REST, DOUBT_LONE_HIT, DOUBT_NO_LINE_UP = 0.3, 0.4, 0.1        # how often such a piece is no point, instead of EXTRA:
                                       # soon after the last one; one hit, or more, and nobody lined up to serve
 DOUBT_FAULT, DOUBT_LET = 0.5, 0.2     # soon the same player lines up on the same side again: this serve landed out, or was a let
+SOON_S = 17.0                         # soon: within this many seconds
 PLAYED_ON = 4                         # ... unless there were more hits than this: then it was a point (18 of 18 on the tuning matches)
 SET_OVER = 0.10                       # a set may end after an odd number of games: the count starts again
 START_LOOSE, LOOSE_OUT = 0.1, 0.05    # the video starts with a stretch without games; it is over after this point
@@ -84,34 +92,36 @@ class _Board:
         self.swapped = np.array([z == 1 for _, z, _ in now] + [z for _, z, _ in loose])
         self.deuce = np.array([k % 2 == 0 for _, _, k in now] + [deuce is True for _, _, deuce in loose])
         self.love = np.array([s == (0, 0) for _, _, _, s in self.states] + [False] * len(loose))
-        self.move = np.zeros((2, n + len(loose), n + len(loose)))                  # [server won, returner won]
+        self.moves = {kind: np.zeros((2, n + len(loose), n + len(loose)))          # [server won, returner won]
+                      for kind in ("point", "game", "change", "practice", "start")}
         tiebreak = 0.0 if one_server else TIEBREAK
         for i, (p, z, odd, s) in enumerate(self.states[:games]):
             q = p if one_server else 1 - p
             for w, to in enumerate(game[s]):
                 if to:
-                    self.move[w, i, at[p, z, odd, to]] = 1
+                    self.moves["point"][w, i, at[p, z, odd, to]] = 1
                     continue
                 ends = z if stay or not odd else 1 - z
+                move = self.moves["game" if ends == z else "change"]
                 if tiebreak:
-                    self.move[w, i, at[q, ends, None, 0]] = tiebreak
+                    move[w, i, at[q, ends, None, 0]] = tiebreak
                 if stay:
-                    self.move[w, i, at[q, z, odd, (0, 0)]] = 1 - tiebreak
+                    move[w, i, at[q, z, odd, (0, 0)]] = 1 - tiebreak
                 elif odd:
-                    self.move[w, i, at[q, ends, 0, (0, 0)]] = (1 - tiebreak) * (1 - SET_OVER)
-                    self.move[w, i, at[q, ends, 1, (0, 0)]] = (1 - tiebreak) * SET_OVER
+                    move[w, i, at[q, ends, 0, (0, 0)]] = (1 - tiebreak) * (1 - SET_OVER)
+                    move[w, i, at[q, ends, 1, (0, 0)]] = (1 - tiebreak) * SET_OVER
                 else:
-                    self.move[w, i, at[q, ends, 1, (0, 0)]] = 1 - tiebreak
+                    move[w, i, at[q, ends, 1, (0, 0)]] = 1 - tiebreak
         for i, (p, z, _, k) in enumerate(self.states[games:], games):
             over = TIEBREAK_OVER if k >= 6 else 0.0
-            self.move[:, i, at[p, z, None, k + 1 if k < 23 else 12]] = 1 - over       # serves and ends repeat every 12 points
+            self.moves["point"][:, i, at[p, z, None, k + 1 if k < 23 else 12]] = 1 - over       # serves and ends repeat every 12 points
             for ends in {z} if stay else {0, 1}:                 # the next set can start from either end
-                self.move[:, i, at[1 - p, ends, 1, (0, 0)]] = over / (1 if stay else 2)
-        self.move[:, n:, :n] = LOOSE_OUT * self.love[:n] / self.love[:n].sum()
+                self.moves["change"][:, i, at[1 - p, ends, 1, (0, 0)]] = over / (1 if stay else 2)
+        self.moves["start"][:, n:, :n] = LOOSE_OUT * self.love[:n] / self.love[:n].sum()
         for i, (near, z, deuce) in enumerate(loose, n):
             for j, (near2, z2, deuce2) in enumerate(loose, n):
                 spot = SAME_SPOT if (near, deuce) == (near2, deuce2) else (1 - SAME_SPOT) / 4
-                self.move[:, i, j] = (1 - LOOSE_OUT) * spot * (SAME_ENDS if z == z2 else 1 - SAME_ENDS)
+                self.moves["practice"][:, i, j] = (1 - LOOSE_OUT) * spot * (SAME_ENDS if z == z2 else 1 - SAME_ENDS)
         in_play = np.where(self.love, START_AT_LOVE / self.love.sum(), (1 - START_AT_LOVE) / n) * (np.arange(len(self.love)) < n)
         start = np.where(self.swapped, 0.0, (1 - START_LOOSE) * in_play + START_LOOSE / 5 * (np.arange(len(self.love)) >= n))
         self.start = start / start.sum()
@@ -127,7 +137,7 @@ class _NoGames:
         same = self.near_serves[:, None] == self.near_serves
         side = np.where(self.deuce[:, None] != self.deuce, OTHER_SIDE, 1 - OTHER_SIDE)
         ends = np.where(self.swapped[:, None] == self.swapped, SAME_ENDS, 1 - SAME_ENDS)
-        self.move = np.repeat((np.where(same, SERVES_ON * side, (1 - SERVES_ON) / 2) * ends)[None], 2, axis=0)
+        self.moves = {"point": np.repeat((np.where(same, SERVES_ON * side, (1 - SERVES_ON) / 2) * ends)[None], 2, axis=0)}
         self.start = np.where(self.swapped, 0, 0.25)
 
 
@@ -161,33 +171,39 @@ def _likelihoods(board, r):
 def _follow(board, readings):
     """Forward and backward over the readings. -> (log likelihood, one dict per reading)"""
     n, loose = len(board.start), board.loose
-    step = board.move[0] + board.move[1]
-    in_play = np.arange(n)[:, None] < loose
-
-    def passed(x, r, back=False):
-        """One point may have been missed before reading r."""
-        some = r.get("missed", MISSED)
-        moved = step @ x if back else x @ step
-        if back:
-            return np.where(in_play[:, 0], (1 - some) * x + 0.5 * some * moved, x)
-        kept = np.where(in_play[:, 0], x, 0.0)
-        return np.where(in_play[:, 0], (1 - some) * x, x) + 0.5 * some * (kept @ step)
-
+    step = sum(m[0] + m[1] for m in board.moves.values()) / 2             # one point, whoever won it
+    in_play = np.arange(n) < loose
     fits = [_likelihoods(board, r) for r in readings]
-    ahead, total = [board.start], 0.0
-    for r, (win, lose, none) in zip(readings, fits):
-        here, extra = passed(ahead[-1], r), r.get("doubt", EXTRA)
-        a = (1 - extra) * ((here * win) @ board.move[0] + (here * lose) @ board.move[1]) + extra * here * none
-        total += np.log(a.sum())
-        ahead.append(a / a.sum())
-    back = np.ones(n)
-    out = []
+    extra = [r.get("doubt", EXTRA) for r in readings]
+    rests = [_rest(r.get("rest")) for r in readings]
+
+    def arrive(after, i):
+        """The state before reading i, from the ones after the reading before it by what happened there; one point may have been
+        missed in between."""
+        seen = sum(x * (rests[i][kind] if i else 1.0) for kind, x in after.items())
+        missed = (np.where(in_play, sum(after.values()), 0.0) @ step) * (rests[i]["missed"] if i else 1.0)
+        return np.where(in_play, (1 - MISSED) * seen, seen) + MISSED * missed
+
+    ahead, after, total = [], {"point": board.start}, 0.0
+    for i, (win, lose, none) in enumerate(fits):
+        here = arrive(after, i)
+        total += np.log(here.sum())
+        here = here / here.sum()
+        ahead.append(here)
+        after = {kind: (1 - extra[i]) * ((here * win) @ m[0] + (here * lose) @ m[1]) for kind, m in board.moves.items()}
+        after["extra"] = extra[i] * here * none
+    total += np.log(sum(x.sum() for x in after.values()))
+
+    out, back = [], np.ones(n)                       # back: how well the readings from i + 1 on fit the state before i + 1
     for i in range(len(readings) - 1, -1, -1):
-        r, (win, lose, none) = readings[i], fits[i]
-        here, extra = passed(ahead[i], r), r.get("doubt", EXTRA)
-        won = (1 - extra) * here * win * (board.move[0] @ back)
-        lost = (1 - extra) * here * lose * (board.move[1] @ back)
-        no = extra * here * none * back
+        (win, lose, none), here = fits[i], ahead[i]
+        rest = rests[i + 1] if i + 1 < len(readings) else dict.fromkeys(REST, 1.0)
+        missed = MISSED * rest["missed"] * np.where(in_play, step @ back, 0.0)
+        then = {kind: np.where(in_play, 1 - MISSED, 1.0) * rest[kind] * back + missed for kind in [*board.moves, "extra"]}
+        if_won = (1 - extra[i]) * win * sum(m[0] @ then[kind] for kind, m in board.moves.items())
+        if_lost = (1 - extra[i]) * lose * sum(m[1] @ then[kind] for kind, m in board.moves.items())
+        if_none = extra[i] * none * then["extra"]
+        won, lost, no = here * if_won, here * if_lost, here * if_none
         whole = won.sum() + lost.sum() + no.sum()
         state = (won + lost + no) / whole
         won, lost, play = won[:loose], lost[:loose], state[:loose]
@@ -197,15 +213,16 @@ def _follow(board, readings):
                         no_point=no.sum() / whole, loose=state[loose:].sum(),
                         near_serves=play[near_serves].sum() / max(play.sum(), 1e-12),
                         swapped=play[swapped].sum() / max(play.sum(), 1e-12)))
-        b = (1 - extra) * (win * (board.move[0] @ back) + lose * (board.move[1] @ back)) + extra * none * back
-        back = passed(b, r, back=True)
-        back /= back.sum()
+        back = if_won + if_lost + if_none
+        back = back / back.sum()
     return total, out[::-1]
 
 
-def _missed(rest):
-    """How likely a point was missed in this many seconds since the last one."""
-    return MISSED if pd.isna(rest) else MISSED_SOON if rest < SOON_S else MISSED_LATE if rest > LATE_S else MISSED
+def _rest(seconds):
+    """How well a rest this long fits what came before it. No rest known (the first point, a cut in the video) says nothing."""
+    if seconds is None or pd.isna(seconds):
+        return dict.fromkeys(REST, 1.0)
+    return {kind: share[int(np.searchsorted(RESTS_S, seconds))] for kind, share in REST.items()}
 
 
 NO_GAMES = dict(no_games=True)
@@ -260,7 +277,7 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
         doubt[point] = max(EXTRA, DOUBT_NO_REST if rest[point] < NO_REST else 0,
                            0 if lined_up[point] else DOUBT_LONE_HIT if rows.n_hits.sum() == 1 else DOUBT_NO_LINE_UP)
     for (a, rows, _), (b, after, _) in zip(points, points[1:]):
-        if rest[b] <= SECOND_SERVE_S and rows.n_hits.iloc[-1] <= PLAYED_ON and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
+        if rest[b] <= SOON_S and rows.n_hits.iloc[-1] <= PLAYED_ON and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
                 and deuce.get(a) == deuce.get(b):
             doubt[a] = max(doubt[a], DOUBT_FAULT if serve_out(events, rows.rally_id.iloc[-1]) else DOUBT_LET)
             doubt[b] = EXTRA
@@ -295,7 +312,7 @@ def correct(out):
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
                      lined_up=known(getattr(r, "lined_up", None)),
                      sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE,
-                     doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), missed=_missed(getattr(r, "rest", np.nan)))
+                     doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), rest=getattr(r, "rest", np.nan))
                 for r in decided.itertuples()]
     found, how = read(readings)
     out = out.assign(chance=np.where(out.unsure, UNSURE, SURE), practice=False)

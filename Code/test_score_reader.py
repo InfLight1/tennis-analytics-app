@@ -4,6 +4,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
+import config
 import score_reader
 
 TIEBREAK_SERVES = [True, False, False, True, True, False, True, False, False, True, True, False]      # near end, 12 points
@@ -30,15 +31,18 @@ def match_with_a_tiebreak():
                                         sure=score_reader.SURE) for k, near in enumerate(TIEBREAK_SERVES)]
 
 
-def seen(points, ends=True):
-    """The same points as outcome rows of the app; the serve is hit from the right side of the court."""
-    ev, out = [], []
+def seen(points, ends=True, sit_down_s=75):
+    """The same points as outcome rows of the app; the serve is hit from the right side of the court. The players rest 20 s
+    after a point and sit_down_s when they change ends."""
+    ev, out, start = [], [], 0
     for k, p in enumerate(points):
+        if k:
+            start += 60 + int(config.TRACKER_FRAME_RATE * (sit_down_s if p["swapped"] != points[k - 1]["swapped"] else 20))
         side, won = ("near" if p[x] else "far" for x in ("near_serves", "near_won"))
-        ev.append(dict(rally_id=k, frame=k * 300, event_type="hit", player_side=side, formation=k, cut_before=False,
+        ev.append(dict(rally_id=k, frame=start, event_type="hit", player_side=side, formation=k, cut_before=False,
                        formation_deuce=p["deuce"],
                        table_y=600 if p["deuce"] == p["near_serves"] else 200))
-        out.append(dict(rally_id=k, point=k, start_frame=k * 300, end_frame=k * 300 + 60, server=side, winner=won, loser=score_reader.OTHER[won],
+        out.append(dict(rally_id=k, point=k, start_frame=start, end_frame=start + 60, server=side, winner=won, loser=score_reader.OTHER[won],
                         reason="opponent_error", error_type="net" if k % 2 else None, serve_fault=won != side, n_hits=1 if won != side else 4,
                         unsure=False))
     swaps = {k: p["swapped"] for k, p in enumerate(points)} if ends else None
@@ -87,6 +91,10 @@ class Score(unittest.TestCase):
     def test_players_dressed_alike_get_their_ends_from_the_score(self):
         points = match()
         self.assertEqual(score_reader.correct(seen(points, ends=False)).swapped.tolist(), [p["swapped"] for p in points])
+
+    def test_players_dressed_alike_who_never_sit_down(self):
+        points = match()
+        self.assertEqual(score_reader.correct(seen(points, ends=False, sit_down_s=20)).swapped.tolist(), [p["swapped"] for p in points])
 
     def test_a_change_of_ends_rules_out_staying_put(self):
         """Half the winners misread: the format must still come from the ends."""

@@ -63,7 +63,7 @@ P = dict(                # every tunable number
     beside_net=80.0,     # doubles: someone further outside the sidelines than this (cm) at the net is on a bench or a chair
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
-    slow_serve=1300.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
+    slow_serve=1700.0, c_slow_serve=40.0,      # cm/s: a ball that leaves slower than this is the toss, not the serve
     short_serve=250.0,   # cm: a ball that comes down this far before the net, on the server's side, was bounced before the serve
     clearly_out=60.0,    # cm outside the court: no player goes on after a ball that lands there
     c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
@@ -71,7 +71,7 @@ P = dict(                # every tunable number
     sound_w=2.0, sound_max=5.0,          # what the sound (hit_sounds) adds to a hit or bounce, per unit of log odds, up to this many
 )
 DOUBLES = dict(          # four players hide the ball more often: a point needs less proof, but more room to the next one
-    c_rally=10.0, rest_s=3.0,
+    c_rally=10.0, rest_s=3.0, slow_serve=1300.0,
 )
 
 # node types
