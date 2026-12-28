@@ -87,4 +87,4 @@ def read_ahead(items, size=8):
             yield x
     finally:
         stop.set()
-        worker.join()
+        worker.join(1)               # not for ever: when the program is ending after an error, the thread never gets to stop

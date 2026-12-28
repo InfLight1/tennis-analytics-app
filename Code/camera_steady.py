@@ -36,7 +36,8 @@ def grey_frames(video, start=0.0, count=None, hwaccel=False):
     while len(b := p.stdout.read(W * H)) == W * H:
         yield np.frombuffer(b, np.uint8).reshape(H, W)
     p.stdout.close()
-    p.wait()
+    if p.wait():
+        raise RuntimeError(f"ffmpeg stopped before the end of {video}")
 
 
 def _move(M, pts):

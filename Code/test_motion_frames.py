@@ -1,4 +1,7 @@
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -47,6 +50,12 @@ class MotionFrames(unittest.TestCase):
             raise OSError("video ended badly")
         with self.assertRaises(OSError):
             list(motion_frames.read_ahead(broken()))
+
+    def test_a_program_that_fails_while_reading_ahead_still_ends(self):
+        code = ("import itertools, motion_frames; ahead = motion_frames.read_ahead(itertools.count()); next(ahead); "
+                "raise MemoryError")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent, capture_output=True,
+                                        timeout=30).returncode, 1)
 
     def test_groups_keep_every_picture_in_order(self):
         self.assertEqual(list(motion_frames.in_groups(range(7), 3)), [[0, 1, 2], [3, 4, 5], [6]])
