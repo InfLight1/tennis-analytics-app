@@ -35,6 +35,7 @@ import serve_formation  # noqa: E402
 # the second one, and from the end of a point to the next serve. The clips still hold about CLIP_ENDS_S of it.
 BEFORE_SECOND_SERVE_S = 7.8, 12.0, 6.4, 5.1, 5.0, 5.2
 AFTER_POINT_S = 10.5, 24.7, 21.7, 23.7, 19.9, 16.5, 21.7, 23.0, 20.7, 20.5, 19.7, 12.7, 21.7
+CHANGE_ENDS_S = 58.6, 104.7, 60.6, 47.6, 71.6, 57.0, 69.6      # ... when the players change ends (two uncut matches with a scoreboard)
 CLIP_ENDS_S = 3.0
 WAIT_S = 2.0                    # clips cut right before the serve hide the players getting ready: hold them still this long
 W, H, TOP = 480, 270, 70        # small gray pictures, without the strip that holds the scoreboard
@@ -166,12 +167,15 @@ def between_points(cuts, change, ends, fps):
     return np.unique(np.r_[cuts, np.array(more, int)])
 
 
-def with_rests(n, cuts, truth, fps):
+def with_rests(n, cuts, truth, fps, near=()):
     """The number each of the video's n frames gets when the rests are put back at the cuts. Where the board changes a point
-    ended; at the other cuts a second serve comes next. Past the last point the board follows, every cut counts as an end."""
+    ended; at the other cuts a second serve comes next. Past the last point the board follows, every cut counts as an end.
+    near: who is at the near end in each point; when that changes the players sit down."""
     ends = score_vs_scoreboard.point_ends(truth, cuts, fps)
-    after, before = (itertools.cycle(s) for s in (AFTER_POINT_S, BEFORE_SECOND_SERVE_S))
-    rest = [int(max(next(after if c in ends or c > ends.max() else before) - CLIP_ENDS_S, WAIT_S) * fps) for c in cuts]
+    change_ends = {e for e, a, b in zip(ends, near, near[1:]) if a != b}
+    after, before, change = (itertools.cycle(s) for s in (AFTER_POINT_S, BEFORE_SECOND_SERVE_S, CHANGE_ENDS_S))
+    kind = [change if c in change_ends else after if c in ends or c > ends.max() else before for c in cuts]
+    rest = [int(max(next(k) - CLIP_ENDS_S, WAIT_S) * fps) for k in kind]
     return np.arange(n) + np.r_[0, np.cumsum(rest)].astype(int)[np.searchsorted(cuts, np.arange(n), side="right")]
 
 
@@ -250,7 +254,7 @@ def main():
 
     change = picture_change(video)
     cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)
-    later = with_rests(len(change), cuts, truth, fps)
+    later = with_rests(len(change), cuts, truth, fps, score_vs_scoreboard.sides(truth, a.vid))
     balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
     if a.waiting:
         people = waiting(people, later[np.r_[0, cuts]], fps)

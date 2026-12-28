@@ -53,6 +53,12 @@ COLUMNS = {"XD7pOGqj5AI": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318,
                                sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
            "mqlqrA7Vk7Q": dict(font="tq", rows=((65, 142), (149, 222)), dot=(70, 104), panel=(85, 100, 488, 562), points=(572, 672, "white"),
                                sets=((360, 420, "light"), (424, 482, "light"), (490, 560, "white")), tall=(34, 64))}
+KP_SPORT = dict(font="kp", rows=((942, 991), (998, 1047)), dot=(183, 217), panel=(65, 95, 400, 520), points=(643, 692, "dark"),
+                sets=((525, 559, "lime"), (562, 597, "lime"), (600, 634, "lime")), tall=(17, 34))      # uncut clay matches
+UNCUT = {vid: KP_SPORT for vid in ("XQ0P5aH3Kes", "ZXs7vniJpKI", "swv1gRRUvMQ", "585n41Iksh0", "Xb0Y4lmUQIk", "TCiGekz3NIA",
+                                   "vYhlvjCenpM", "zTlspiz7vRg", "vwCpyqR7FtY")}
+COLUMNS |= UNCUT
+SETTLE_S = 8.0                     # somebody types these scores in: the shorter one stood, the likelier it was half typed
 CLIP_TAIL_S = 2.0                  # its score changes this long before each point's clip ends
 PLAIN_BOARD = (0, 10, 600, 185)
 DIGIT_X0 = 440                     # game digits sit right of the names and the serve dot
@@ -197,7 +203,8 @@ def read_column_row(img, hsv, board, row, tpl, unknown):
     if panel[:, x0:x1].mean() < 0.3:
         return None
     high = img.max(axis=2)
-    masks = {"white": img.min(axis=2) > 170, "light": high > 130, "dark": high < 130}
+    masks = {"white": img.min(axis=2) > 170, "light": high > 130, "dark": high < 130,
+             "lime": (hsv[..., 0] > 28) & (hsv[..., 0] < 50) & (hsv[..., 1] > 110) & (high > 130)}
     on_board = lambda c: (panel | (high < 90))[:, c[0]:c[1]].mean() > 0.3
     read = lambda c: digits_in(masks[c[2]][:, c[0]:c[1]], board["tall"], tpl, unknown)
     sets, points = [read(c) if on_board(c) else [] for c in board["sets"]], read(board["points"])
@@ -233,7 +240,8 @@ def sample(video, step, vid):
             top, bot = (read_row(img, hsv, b, tpl, unknown) for b in ROWS)
         rows.append((int(round(i * step * fps)), top, bot))
         i += 1
-    proc.wait()
+    if proc.wait():
+        raise RuntimeError(f"ffmpeg stopped before the end of {video}")
     return fps, rows, unknown
 
 
@@ -291,6 +299,62 @@ def winner(a, b):
     return None
 
 
+def after(s, row, advantage=False):
+    """The scores that can follow s when this row wins a point (new set column or not yet). advantage: the board shows an A."""
+    games, points = [list(s[0]), list(s[2])], [s[1], s[3]]
+    own, other = pval(points[row]), pval(points[1 - row])
+    if own is None or other is None:
+        return []
+    show = lambda g, p: (tuple(g[0]), p[0], tuple(g[1]), p[1])
+    if games[0][-1] == games[1][-1] == "6" or set(points) - set(POINTS):          # tiebreak
+        points[row] = str(own + 1)
+        out, over = [show(games, points)], own + 1 >= 7 and own + 1 >= other + 2
+    elif own == 4 or own == 3 and other < 3:
+        out, over = [], True
+    elif other == 4:
+        return [show(games, ["40", "40"])]
+    else:
+        points[row] = ("15", "30", "40", "A")[own]
+        out, over = [show(games, points)], own == 3 and not advantage
+    if over:
+        games[row][-1] = str(int(games[row][-1]) + 1)
+        out += [show(games, "00"), show([games[0] + ["0"], games[1] + ["0"]], "00")]
+    return out
+
+
+def points_between(a, b, advantage=False, most=6):
+    """How few points take score a to b, None if more than `most`."""
+    seen = {a}
+    for n in range(1, most + 1):
+        seen = {q for s in seen for row in (0, 1) for q in after(s, row, advantage)}
+        if b in seen:
+            return n
+    return None
+
+
+def settle(stable, fps):
+    """Somebody types these scores in: some are half typed, corrected later, or two points late. Keep the scores that make the most
+    sensible match together, each with the frame the board first moved away from the one before."""
+    stable = [(f, s) for k, (f, s) in enumerate(stable) if k == 0 or s[:4] != stable[k - 1][1][:4]]
+    advantage = any("A" in s[:4] for _, s in stable)
+    left_out = [min((g - f) / fps / SETTLE_S, 4) for (f, _), (g, _) in zip(stable, stable[1:])] + [2]      # what that costs
+    before = np.r_[0, np.cumsum(left_out)]
+    best, back = list(before[:-1]), [None] * len(stable)
+    for j, (_, b) in enumerate(stable):
+        for i in range(max(j - 12, 0), j):
+            n = points_between(stable[i][1][:4], b[:4], advantage)
+            cost = best[i] + before[j] - before[i + 1] + (0 if n == 1 else 0.6 + 0.2 * n if n else 6)
+            if cost < best[j]:
+                best[j], back[j] = cost, i
+    j = min(range(len(stable)), key=lambda j: best[j] + before[-1] - before[j + 1])
+    kept = []
+    while j is not None:
+        kept.append((stable[j if back[j] is None else back[j] + 1][0], stable[j][1]))
+        j = back[j]
+    kept = kept[::-1]
+    return [a for a, b in zip(kept, kept[1:]) if b[0] - a[0] >= SETTLE_S * fps] + kept[-1:]      # no point is that short: typed late
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("vid")
@@ -315,6 +379,8 @@ def main():
         if len(run) == 2 and s != last:
             stable.append(run[0])
             last = s
+    if a.vid in UNCUT:
+        stable = settle(stable, fps)
     out, tail = [], round(CLIP_TAIL_S * fps) if a.vid in PLAIN else 0
     for (f0, s0), (f1, s1) in zip(stable, stable[1:]):
         w, skipped = winner(s0, s1), 0 < f1 - f0 <= tail     # the next clip already opens on a later score

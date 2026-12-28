@@ -21,10 +21,11 @@ sys.path.insert(0, str(ROOT / "Code"))
 sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
 import frame_copies  # noqa: E402
-from video_splits import EXAM_LIGHT, SCOREBOARD  # noqa: E402
+import main_view  # noqa: E402
+from video_splits import EXAM_LIGHT, SCOREBOARD, UNCUT  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
-           "Nt-0qipdSfk", "7xlUkHCd-gU", "XD7pOGqj5AI", "lUI09mQGEdA", "5lNqTW9qFqs", "JReOUveKesY"}
+           "Nt-0qipdSfk", "7xlUkHCd-gU", "XD7pOGqj5AI", "lUI09mQGEdA", "5lNqTW9qFqs", "JReOUveKesY", "TCiGekz3NIA", "vYhlvjCenpM", "zTlspiz7vRg", "vwCpyqR7FtY"}
 # Graphics an uploader added, which no phone recording has: black borders to crop (w:h:x:y in the file's own pixels)
 # and panels to gray out (x, y, w, h at 1920x1080), such as a small court map whose moving dots look like balls.
 MAP_AND_SCORE = [(0, 0, 600, 190), (1625, 0, 295, 475)]
@@ -33,6 +34,7 @@ EDITED = {"lTyVR5LnRr8": (None, MAP_AND_SCORE), "JjTnY3O61Jw": (None, MAP_AND_SC
           "Nt-0qipdSfk": (None, []), "hjDXclS8FCo": (None, MAP_AND_SCORE), "XD7pOGqj5AI": (None, []),
           "oKb5BrB7vNg": (None, MAP_AND_SCORE), "lUI09mQGEdA": (None, MAP_AND_SCORE), "5lNqTW9qFqs": (None, MAP_AND_SCORE),
           "YI9KjALM9q8": (None, MAP_AND_SCORE), "JReOUveKesY": (None, [])}
+UNCUT_PANELS = [(8, 932, 212, 122), (1625, 35, 215, 100)]     # the logo and serve balls of the scoreboard, and the channel's
 PIPELINE_FPS, MARGIN = 30, 10     # modal_app.PIPELINE_FPS / PIPELINE_FPS_MARGIN
 PY = sys.executable
 
@@ -62,7 +64,12 @@ def main():
     full_w, full_h = w, h
     crop, panels = EDITED.get(a.vid, (None, []))
     scale = a.height and (a.height != h or a.vid in EDITED)
-    if fps > PIPELINE_FPS + MARGIN or scale:
+    if a.vid in UNCUT:
+        thin, fps = frame_copies.even_thinning(frame_copies.frame_rate(frame_copies.picture_times(src)) or fps, PIPELINE_FPS, 0.0)
+        suffix, video = "_1080p", out / "video_30fps_1080p.mp4"
+        if not video.exists():
+            main_view.rewrite(src, video, thin, fps, UNCUT_PANELS)
+    elif fps > PIPELINE_FPS + MARGIN or scale:
         times = frame_copies.picture_times(src)
         thin, new_fps = frame_copies.even_thinning(frame_copies.frame_rate(times) or fps, PIPELINE_FPS, min(times, default=0.0))
         filters = [thin] + ([f"crop={crop}"] if crop else [])

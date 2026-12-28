@@ -21,11 +21,12 @@ from scoreboard_truth import winner
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "Code"))
+import camera_steady  # noqa: E402
 import rally_outcomes  # noqa: E402
 
 APP_FPS = 30                            # the app's runs are rewritten at 30 fps
 CUT_NEAR_S = 2.0                        # the board changes within this time of the cut to the next point's clip
-NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
+NEAR_AT_START = {"XQ0P5aH3Kes": 1, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0,
                  "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0,      # scoreboard row on the near side at the first point (checked by eye)
                  "5fTw6ytQS60": 0, "7xlUkHCd-gU": 1, "bls_gnuo6bQ": 0, "Nt-0qipdSfk": 0, "y5mLcMDKhA": 1,
@@ -37,6 +38,7 @@ NEAR_AT_START = {"YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
 TIEBREAK_ENDS = {"6yZtZLDnrpA": "after 1, then every 4", "XD7pOGqj5AI": "after 1, then every 4",
                  "hjDXclS8FCo": "never"}                                    # the others: every 6
 FOLLOWS_UNTIL = {"oKb5BrB7vNg": 56, "5lNqTW9qFqs": 69}      # the last point before the scoreboard loses track of the play
+SERVES_FIRST = {"XQ0P5aH3Kes": 0, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1}                       # scoreboard row that serves the first point, where its serve dot does not follow the play
 
 
 def load_truth(vid):
@@ -86,7 +88,7 @@ def sides(truth, vid):
     return out
 
 
-def servers(truth):
+def servers(truth, vid=None):
     """Row serving each point, from the tennis rule: it alternates every game (in a tiebreak after one point, then
     every two). Only the first server is read off the board, whose dot can stick (mAZ0_2fYReU_s3)."""
     turn = []
@@ -97,6 +99,8 @@ def servers(truth):
         tiebreak = a[0][-1] == a[2][-1] == "6" or set(points) - {"0", "15", "30", "40", "A"}
         played = sum(int(v) for v in points) if tiebreak else 0
         turn.append((games % 2) ^ ((played + 1) // 2 % 2))
+    if vid in SERVES_FIRST:
+        return [SERVES_FIRST[vid] ^ turn[0] ^ t for t in turn]
     k = truth.server_row.notna().to_numpy().argmax()
     return [int(truth.server_row.iloc[k]) ^ turn[k] ^ t for t in turn]
 
@@ -111,7 +115,7 @@ def _why(ev, rally):
 
 
 def _match(truth, out, ev, vid):
-    near, serving = sides(truth, vid), servers(truth)
+    near, serving = sides(truth, vid), servers(truth, vid)
     rows, prev = [], -1
     for i, p in enumerate(truth.itertuples()):
         if pd.isna(p.winner_row):          # unexplained jump (cut video): no point to score, but keep its ends
@@ -124,7 +128,7 @@ def _match(truth, out, ev, vid):
         rows.append({"point": p.point, "time_s": p.time_s, "truth": side(int(p.winner_row)),
                      "server": side(serving[i]),
                      "rallies": len(inside), "called": call is not None,
-                     "app": None if call is None else call.winner,
+                     "app": None if call is None else call.winner, "rally": None if call is None else call.rally_id,
                      "app_server": None if not len(inside) else inside.iloc[-1].server,
                      "extra": max(0, len(called) - 1),
                      "why": None if call is not None or not len(inside) else _why(ev, inside.iloc[-1])})
@@ -164,11 +168,14 @@ def report(name, df):
 
 
 def main():
+    global APP_FPS
     ap = argparse.ArgumentParser()
     ap.add_argument("vid")
     ap.add_argument("run")
     ap.add_argument("-v", action="store_true")
     a = ap.parse_args()
+    if (video := Path(a.run).resolve().parent / "video_30fps_1080p.mp4").exists():
+        APP_FPS = camera_steady.probe(video)[0]
     df = evaluate(a.vid, *outcomes(a.run))
     report(f"{a.vid} {Path(a.run).name}", df)
     if a.v:

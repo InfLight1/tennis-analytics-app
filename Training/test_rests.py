@@ -39,6 +39,13 @@ class Breaks(unittest.TestCase):
         self.assertAlmostEqual(gaps[599], (scorer.AFTER_POINT_S[0] - scorer.CLIP_ENDS_S) * FPS, delta=2)
         self.assertAlmostEqual(gaps[899], (scorer.AFTER_POINT_S[1] - scorer.CLIP_ENDS_S) * FPS, delta=2)
 
+    def test_players_sit_down_when_they_change_ends(self):
+        truth = pd.DataFrame({"time_s": [300 / FPS, 600 / FPS, 900 / FPS]})
+        gaps = np.diff(scorer.with_rests(1200, np.array([300, 600, 900]), truth, FPS, near=[1, 1, 0]))
+        self.assertAlmostEqual(gaps[299], (scorer.AFTER_POINT_S[0] - scorer.CLIP_ENDS_S) * FPS, delta=2)
+        self.assertAlmostEqual(gaps[599], (scorer.CHANGE_ENDS_S[0] - scorer.CLIP_ENDS_S) * FPS, delta=2)
+        self.assertAlmostEqual(gaps[899], (scorer.AFTER_POINT_S[1] - scorer.CLIP_ENDS_S) * FPS, delta=2)
+
 
 if __name__ == "__main__":
     unittest.main()

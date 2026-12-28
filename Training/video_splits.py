@@ -23,7 +23,11 @@ SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "
               "hjDXclS8FCo": "dev", "mqlqrA7Vk7Q": "dev", "XD7pOGqj5AI": "dev",    # day singles, night singles, day doubles
               "oKb5BrB7vNg": "dev", "YI9KjALM9q8": "dev",                          # singles, added Dec 26 (scored once, then tuning)
               "lUI09mQGEdA": "dev", "5lNqTW9qFqs": "dev", "JReOUveKesY": "dev"}    # doubles, the same
-RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT)
+# Uncut matches with the rests, ball pick-ups and walking left in (Training/uncut_videos), split fixed before any scoring (Dec 27):
+UNCUT = {"XQ0P5aH3Kes": "dev", "swv1gRRUvMQ": "dev", "ZXs7vniJpKI": "dev", "Xb0Y4lmUQIk": "exam", "585n41Iksh0": "exam",  # singles
+         "TCiGekz3NIA": "dev", "vYhlvjCenpM": "dev", "zTlspiz7vRg": "exam", "vwCpyqR7FtY": "exam"}                       # doubles
+SCOREBOARD |= UNCUT
+RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT) + tuple(UNCUT)
 
 
 def training_video(vid):
