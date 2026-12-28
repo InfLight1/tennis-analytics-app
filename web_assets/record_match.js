@@ -10,7 +10,7 @@
 // finish_recording_remote).
 //
 // Uses recorder.js (window.Recorder) and, from the Home page script: $, sendPart,
-// waitToRetry, keepAwake, store, formatBytes, aboutTime, setStage, showFrame,
+// lanes, within, waitToRetry, keepAwake, store, formatBytes, aboutTime, setStage, showFrame,
 // startPolling, renderReports, backendUrl and the court-marking state.
 (() => {
   const ENABLED = true;              // false hides "Record the match" (Oct 18 go/no-go)
@@ -94,7 +94,7 @@
     pump();
   }
   function pump() {
-    while (S.active < PARALLEL && S.queue.length) {
+    while (S.active < Math.min(PARALLEL, lanes.n) && S.queue.length) {
       const i = S.queue.shift();
       S.active++;
       sendOne(i).finally(() => { S.active--; pump(); maybeFinish(); });
@@ -148,7 +148,7 @@
     form.append("segments", JSON.stringify(S.segments));
     for (let attempt = 1; ; attempt++) {
       try {
-        const res = await fetch(`${backendUrl()}/api/record/${S.job}/finish`, { method: "POST", body: form });
+        const res = await fetch(`${backendUrl()}/api/record/${S.job}/finish`, { method: "POST", body: form, signal: within(FINISH_MS) });
         const data = await res.json().catch(() => ({}));
         if (res.status === 404) { fail("The server no longer knows this recording. Please record again."); return; }
         if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);

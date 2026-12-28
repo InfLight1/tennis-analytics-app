@@ -790,12 +790,13 @@ function formatBytes(bytes) {
 
 // ── Step 1: Upload (chunked, Week 2 #10; easier waiting 2026-10-14) ────
 // The video goes up in CHUNK_SIZE pieces (/api/upload/init -> PUT
-// /part/{i} -> /complete), PARALLEL at a time. Each piece is retried with
-// backoff; if the connection drops for longer, the upload carries on by
-// itself when the device is back online (or the page is shown again), and
-// "Resume upload" does the same by hand: it asks the server which pieces
-// it already has and sends only the rest. XMLHttpRequest (not fetch) for
-// upload-progress events.
+// /part/{i} -> /complete), up to PARALLEL at a time and fewer while the
+// connection is bad (lanes). Each piece is retried with backoff; if the
+// connection drops for longer, the upload tries again by itself every
+// AGAIN_MS (sooner when the device is back online or the page is shown
+// again), and "Resume upload" does the same by hand: it asks the server
+// which pieces it already has and sends only the rest. XMLHttpRequest (not
+// fetch) for upload-progress events.
 // While uploading, the screen is kept on (Wake Lock) and leaving the page
 // asks first. The unfinished upload is remembered on this device
 // (PENDING_KEY), so after a reload or a closed tab, choosing the same
@@ -803,6 +804,11 @@ function formatBytes(bytes) {
 const CHUNK_SIZE = 16 * 1024 * 1024;
 const PARALLEL = 8;  // pieces in flight at once (1 was ~0.3 MB/s, 4 was ~1 MB/s on a phone)
 const MAX_TRIES = 8;
+const STALL_MS = 60 * 1000;  // a piece that hasn't moved for this long is on a dead connection: send it again
+const QUEUE_MS = 3 * 60 * 1000;    // ... before its first byte: the browser keeps some pieces waiting for a free connection
+const ASK_MS = 60 * 1000;    // the same for a short question to the server
+const FINISH_MS = 6 * 60 * 1000;   // ... and for the last one, which waits for the server to save everything
+const AGAIN_MS = 30 * 1000;  // after the upload stopped on a bad connection
 // Wi-Fi speeds (MB/s) for the estimate shown before the first upload on a
 // device; after that the device's own measured speed is used (SPEED_KEY).
 // Rough guess: update from the Oct 14 phone benchmark.
@@ -861,7 +867,7 @@ window.addEventListener("beforeunload", (e) => {
 
 // After a dropped connection: carry on by itself once back online or back on the page.
 function autoContinue() {
-  if (upload && upload.jobId && upload.failed && !upload.running && !upload.paused) runUpload();
+  if (upload && upload.failed && !upload.running && !upload.paused) runUpload();
 }
 window.addEventListener("online", autoContinue);
 document.addEventListener("visibilitychange", () => {
@@ -903,25 +909,38 @@ $("discardPendingBtn").addEventListener("click", () => {
 const R2_GIVE_UP = 3;
 const r2Jobs = new Map();            // jobId -> failures so far
 const r2Urls = new Map();            // "job:index" -> presigned URL
+const within = (ms) => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);     // older phones wait
 function useR2(jobId, on) { if (on) r2Jobs.set(jobId, 0); else r2Jobs.delete(jobId); }
 async function r2Url(jobId, index) {
   const k = `${jobId}:${index}`;
   if (!r2Urls.has(k)) {
-    const res = await fetch(`${backendUrl()}/api/upload/${jobId}/r2-urls?start=${index}&count=50`);
+    const res = await fetch(`${backendUrl()}/api/upload/${jobId}/r2-urls?start=${index}&count=50`, { signal: within(ASK_MS) });
     if (!res.ok) throw new Error(`no storage link (HTTP ${res.status})`);
     for (const [i, url] of Object.entries((await res.json()).urls)) r2Urls.set(`${jobId}:${i}`, url);
   }
   return r2Urls.get(k);
 }
 
+// How many pieces to send at once. Every dropped piece halves it, so on a bad connection each piece is
+// through faster and less is lost; every few good ones add one again.
+const lanes = {
+  n: PARALLEL, good: 0,
+  ok() { if (++this.good >= this.n && this.n < PARALLEL) { this.n++; this.good = 0; } },
+  bad() { this.n = Math.max(1, Math.floor(this.n / 2)); this.good = 0; },
+};
+
 function putBlob(url, blob, onProgress, toApp) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     liveXhrs.add(xhr);
-    xhr.addEventListener("loadend", () => liveXhrs.delete(xhr));
+    let moved = Date.now(), limit = QUEUE_MS;
+    const stalled = setInterval(() => {
+      if (Date.now() - moved > limit) { reject(new Error("timed out")); xhr.abort(); }
+    }, 5000);
+    xhr.addEventListener("loadend", () => { liveXhrs.delete(xhr); clearInterval(stalled); });
     xhr.open("PUT", url, true);
     if (toApp) passcodeHeader(xhr);
-    xhr.upload.addEventListener("progress", (e) => { if (e.lengthComputable) onProgress(e.loaded); });
+    xhr.upload.addEventListener("progress", (e) => { moved = Date.now(); limit = STALL_MS; if (e.lengthComputable) onProgress(e.loaded); });
     xhr.addEventListener("load", () => {
       if (xhr.status >= 200 && xhr.status < 300) return resolve();
       const err = new Error(`server returned HTTP ${xhr.status}`);
@@ -942,15 +961,23 @@ async function sendPart(jobId, index, blob, onProgress) {
     try {
       await putBlob(await r2Url(jobId, index), blob, onProgress, false);
       r2Jobs.set(jobId, 0);
+      lanes.ok();
       return;
     } catch (err) {
       if (err.message === "cancelled") throw err;
+      lanes.bad();
       r2Urls.delete(`${jobId}:${index}`);         // a stale link is fetched again next time
       r2Jobs.set(jobId, r2Jobs.get(jobId) + 1);
       if (r2Jobs.get(jobId) >= R2_GIVE_UP) console.warn(`[upload ${jobId}] storage keeps failing (${err.message}); using the app server`);
     }
   }
-  return putBlob(`${backendUrl()}/api/upload/${jobId}/part/${index}`, blob, onProgress, true);
+  try {
+    await putBlob(`${backendUrl()}/api/upload/${jobId}/part/${index}`, blob, onProgress, true);
+    lanes.ok();
+  } catch (err) {
+    if (err.message !== "cancelled") lanes.bad();
+    throw err;
+  }
 }
 
 // Phones (iPhone especially) can stop letting the page read a chosen video, e.g. after
@@ -1001,14 +1028,14 @@ async function runUpload() {
       const form = new FormData();
       form.append("size", file.size);
       form.append("chunk_size", CHUNK_SIZE);
-      const res = await fetch(`${backendUrl()}/api/upload/init`, { method: "POST", body: form });
+      const res = await fetch(`${backendUrl()}/api/upload/init`, { method: "POST", body: form, signal: within(ASK_MS) });
       if (!res.ok) throw new Error(`could not start the upload (HTTP ${res.status})`);
       const init = await res.json();
       upload.jobId = init.job_id;
       useR2(upload.jobId, init.r2);
       store.set(PENDING_KEY, { jobId: upload.jobId, name: file.name, size: file.size, sent: 0, r2: !!init.r2, at: new Date().toISOString() });
     }
-    const partsRes = await fetch(`${backendUrl()}/api/upload/${upload.jobId}/parts`);
+    const partsRes = await fetch(`${backendUrl()}/api/upload/${upload.jobId}/parts`, { signal: within(ASK_MS) });
     if (!partsRes.ok) throw new Error(`HTTP ${partsRes.status} when checking what was sent`);
     const have = new Set((await partsRes.json()).parts);
     let done = [...have].reduce((sum, i) => sum + Math.min(CHUNK_SIZE, file.size - i * CHUNK_SIZE), 0);
@@ -1058,10 +1085,13 @@ async function runUpload() {
       remember();
       show();
     };
+    let sending = 0;
     const worker = async () => {
       while (todo.length) {
         if (run.stop) throw new Error("cancelled");
-        await sendOne(todo.shift());
+        if (sending >= lanes.n) { await sleep(500); continue; }
+        sending++;
+        try { await sendOne(todo.shift()); } finally { sending--; }
       }
     };
     try {
@@ -1080,7 +1110,7 @@ async function runUpload() {
     $("uploadDetail").textContent = `${formatBytes(file.size)} sent (100%)`;
     const finishForm = new FormData();      // how long the upload took, kept with the job for benchmarks
     finishForm.append("upload_seconds", ((Date.now() - upload.t0) / 1000).toFixed(1));
-    const res = await fetch(`${backendUrl()}/api/upload/${upload.jobId}/complete`, { method: "POST", body: finishForm });
+    const res = await fetch(`${backendUrl()}/api/upload/${upload.jobId}/complete`, { method: "POST", body: finishForm, signal: within(FINISH_MS) });
     const data = await res.json();
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
@@ -1126,18 +1156,18 @@ async function runUpload() {
     } else if (upload.paused) {
       $("uploadStatus").classList.remove("error");
       $("uploadStatus").textContent = "Paused. Press Resume upload to carry on; what was sent is kept.";
-    } else if (/HTTP \d/.test(err.message)) {
-      // The server answered with an error (not a dropped connection): say so, and let Resume try again.
+    } else if (/HTTP 4/.test(err.message)) {
       $("uploadStatus").textContent = `The upload stopped because the server had a problem (${err.message}). ` +
         "What was sent is kept: press Resume upload to try again in a minute.";
     } else {
       upload.failed = true;
-      $("uploadStatus").textContent = "The upload stopped because the connection dropped. What was sent is kept: " +
-        "it carries on by itself when you're back online, or press Resume upload.";
+      $("uploadStatus").textContent = (/HTTP \d/.test(err.message) ? `The server had a problem (${err.message}). `
+        : "The connection dropped. ") + "What was sent is kept, and the upload tries again by itself in a moment. Keep this page open.";
+      setTimeout(autoContinue, AGAIN_MS);
     }
   }
   if (upload) upload.running = false;
-  keepAwake(false);
+  keepAwake(!!(upload && upload.failed));      // a phone that locks its screen can't try again
   setUploading(false);
   if (upload && upload.jobId) $("resumeUploadBtn").classList.remove("hidden");
 }
