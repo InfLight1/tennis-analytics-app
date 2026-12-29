@@ -26,7 +26,7 @@ import rally_outcomes  # noqa: E402
 
 APP_FPS = 30                            # the app's runs are rewritten at 30 fps
 CUT_NEAR_S = 2.0                        # the board changes within this time of the cut to the next point's clip
-NEAR_AT_START = {"XQ0P5aH3Kes": 1, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
+NEAR_AT_START = {"XQ0P5aH3Kes": 1, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "swv1gRRUvMQ": 0, "zTlspiz7vRg": 1, "YCRwTk-vIWs": 0, "6yZtZLDnrpA": 0,
                  "mAZ0_2fYReU_s1": 0, "mAZ0_2fYReU_s2": 1, "mAZ0_2fYReU_s3": 0, "lGhyuHr3yek": 0,
                  "VmAJb-1wqdE": 0, "Zi5lvqmDCoM_s1": 0,      # scoreboard row on the near side at the first point (checked by eye)
                  "5fTw6ytQS60": 0, "7xlUkHCd-gU": 1, "bls_gnuo6bQ": 0, "Nt-0qipdSfk": 0, "y5mLcMDKhA": 1,
@@ -38,7 +38,7 @@ NEAR_AT_START = {"XQ0P5aH3Kes": 1, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCe
 TIEBREAK_ENDS = {"6yZtZLDnrpA": "after 1, then every 4", "XD7pOGqj5AI": "after 1, then every 4",
                  "hjDXclS8FCo": "never"}                                    # the others: every 6
 FOLLOWS_UNTIL = {"oKb5BrB7vNg": 56, "5lNqTW9qFqs": 69}      # the last point before the scoreboard loses track of the play
-SERVES_FIRST = {"XQ0P5aH3Kes": 0, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1}                       # scoreboard row that serves the first point, where its serve dot does not follow the play
+SERVES_FIRST = {"XQ0P5aH3Kes": 0, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "swv1gRRUvMQ": 1, "zTlspiz7vRg": 0}                       # scoreboard row that serves the first point, where its serve dot does not follow the play
 
 
 def load_truth(vid):
