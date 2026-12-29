@@ -368,6 +368,8 @@ def _summarize(outcomes, per_point, tracking, names, fps):
             "Where a player stands is only measured while they're at the end closest to the camera.",
         ],
     }
+    if "score_heard" in outcomes:
+        coverage["score_heard"] = int(outcomes.score_heard[outcomes.rally_id.isin(points.rally_id)].sum())
     practice = R[R.practice & (R.manual == "")]
     if len(practice) and fps:
         until = coverage["practice_s"] = int(practice.end_frame.max() / fps)

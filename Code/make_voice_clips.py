@@ -34,7 +34,7 @@ PAGE_LINES = {   # key -> exactly the text record_match.js passes to say()
     "check-lines": "Please take the phone down and check the court lines on the screen.",
     "count-10": "Recording starts in 10 seconds.",
     "count-5": "5", "count-3": "3", "count-2": "2", "count-1": "1",
-    "recording": "Recording. Good luck!",
+    "recording": "Recording. Whoever is at this end, say the score out loud before every point. Good luck!",
 }
 SPOKEN = {"5": "Five.", "3": "Three.", "2": "Two.", "1": "One."}   # single digits read badly as text
 

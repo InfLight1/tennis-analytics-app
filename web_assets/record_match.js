@@ -601,7 +601,7 @@
     }
     if (run.stop || S.recording) return;
     await startRecording();
-    say("Recording. Good luck!");
+    say("Recording. Whoever is at this end, say the score out loud before every point. Good luck!");
     stopHandsFree("");
   }
 

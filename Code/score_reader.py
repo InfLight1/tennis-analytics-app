@@ -254,13 +254,17 @@ _BOARDS = {}
 def read(readings):
     """readings: one dict per point in order, near_serves / deuce / swapped / near_won each True, False or None, and sure =
     how likely near_won is right; edge, if not 0.5: the share of points the serving side wins; heard: score_calls.fits.
-    -> (one dict per reading: the chance that the near player won, that it was no point, ..., the format of play that fits best)"""
-    seen = _best([dict(r, heard=None) for r in readings])
+    -> (one dict per reading: the chance that the near player won, that it was no point, ..., and was a score heard before it;
+    the format of play that fits best)"""
+    seen, fits = _best([dict(r, heard=None) for r in readings]), False
     if any(r.get("heard") for r in readings):
         heard = _best(readings)
-        print(f"[score] called scores fit the match by {heard[0] - seen[0]:.1f}{'' if heard[0] - seen[0] > HEARD else ': left out'}")
-        if heard[0] - seen[0] > HEARD:
+        fits = heard[0] - seen[0] > HEARD
+        print(f"[score] called scores fit the match by {heard[0] - seen[0]:.1f}{'' if fits else ': left out'}")
+        if fits:
             seen = heard
+    for f, r in zip(seen[1], readings):
+        f["heard"] = bool(fits and score_calls.clear(r.get("heard")))
     return seen[1:]
 
 
@@ -334,7 +338,7 @@ def serve_out(events, rally_id):
 def correct(out):
     """Correct the outcome rows (with add_readings' columns) by the score: who won, who served, which calls are unsure. New
     columns: chance, how likely the winner is right; swapped, where the outfits said nothing; practice, played before the first
-    game. Calls made by the players (column manual) stay as they are, and count as sure."""
+    game; score_heard (if the app listened), the score was called before this point. Calls made by the players (column manual) stay as they are, and count as sure."""
     manual = out["manual"] != "" if "manual" in out else pd.Series(False, index=out.index)
     decided = out[(out.point >= 0) & out.winner.isin(list(OTHER))].groupby("point").tail(1)
     if len(decided) < MIN_POINTS:
@@ -355,6 +359,9 @@ def correct(out):
     if before >= MIN_PRACTICE and len(found) - before >= MIN_POINTS:
         out["practice"] = may_drop & (out.start_frame < out.start_frame[out.point == out.point[decided.index[before]]].min())
         out.loc[out.practice, list(LEFT_OUT)] = list(LEFT_OUT.values())
+    if any(r["heard"] for r in readings):
+        out["score_heard"] = False
+        out.loc[decided.index, "score_heard"] = [f["heard"] for f in found]
     changed, dropped = 0, 0
     for last, f in list(zip(decided.index, found))[before:]:
         whole = out.point == out.point[last]

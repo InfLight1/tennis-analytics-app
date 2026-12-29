@@ -96,10 +96,20 @@ class ScoreStepTest(unittest.TestCase):
         right = lambda rows: sum((f["near_won"] > 0.5) == t for f, t in zip(score_reader.read(rows)[0], truth))
         self.assertGreater(right(self.called(self.scores)), right(self.points))
 
+    def test_it_tells_before_how_many_points_a_score_was_heard(self):
+        called = self.called(self.scores)
+        for p in called[::2]:                                    # half of them: nobody said anything
+            p["heard"] = dict.fromkeys(p["heard"], 0.9)
+        heard = [f["heard"] for f in score_reader.read(called)[0]]
+        self.assertEqual(heard, [i % 2 == 1 and s != (0, 0) for i, s in enumerate(self.scores)])
+        self.assertFalse(any(f["heard"] for f in score_reader.read(self.points)[0]))
+        self.assertFalse(score_calls.clear(None))
+
     def test_scores_that_do_not_fit_the_match_are_left_out(self):
         mixed = [self.scores[i] for i in np.random.default_rng(1).permutation(len(self.scores))]
         found, plain = score_reader.read(self.called(mixed))[0], score_reader.read(self.points)[0]
         self.assertEqual([f["near_won"] for f in found], [f["near_won"] for f in plain])
+        self.assertFalse(any(f["heard"] for f in found))
 
 
 class WhisperTest(unittest.TestCase):

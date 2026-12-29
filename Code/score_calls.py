@@ -16,6 +16,8 @@ AT_A_TIME = 4                                       # pieces the model hears tog
 LOOK_BACK_S = 45.0                                  # after a longer rest only its end counts
 WEIGHT, CAP, CALLED = 0.5, 4.0, 0.5                 # how much a piece may say, and how often a score is called: the values that
                                                     # fitted the course of the six umpired tuning matches best
+CLEAR = 1.5                                         # a call was heard: the best score fits so much better than the next one (14-46% of
+                                                    # the points in eight matches where it is called, 0-13% where nobody does)
 LOUDER = "highpass=f=150,dynaudnorm=f=200:g=11"     # voices far from the phone, no wind
 SCORES = {                                          # (server's points, returner's points): the ways to say it, as Whisper's tokens
     (0, 1): [[5956, 18126, 13], [1958, 12, 5211, 13], [1958, 18126, 13]],                            # Love fifteen. 0-15. 0 fifteen.
@@ -101,3 +103,11 @@ def fits(told):
     out = {score: 1 - CALLED + CALLED * s / n for score, s in zip(KEYS, said)}
     out[3, 4] = out[4, 3]                                # "advantage" is said for both players
     return out
+
+
+def clear(fit):
+    """Was a score called before this point, as far as `fits` can tell?"""
+    if not fit:
+        return False
+    best, second = sorted((fit[k] for k in KEYS), reverse=True)[:2]
+    return best > CLEAR * second
