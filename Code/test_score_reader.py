@@ -1,5 +1,6 @@
 """Following the score to correct single misread points. Run: python test_score_reader.py"""
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -67,6 +68,15 @@ class Score(unittest.TestCase):
         self.assertEqual((fixed.winner == "near").tolist(), truth)
         self.assertEqual(fixed.reason[3], "opponent_no_return")
         self.assertFalse(fixed.serve_fault[3])
+
+    def test_the_serving_team_in_doubles_is_likelier_to_have_won(self):
+        out = seen(match())
+        singles = score_reader.correct(out)
+        with patch.object(config, "MATCH_TYPE", "doubles"):
+            doubles = score_reader.correct(out)
+        served = singles.winner == singles.server
+        self.assertGreater((doubles.chance - singles.chance)[served].mean(), 0)
+        self.assertLess((doubles.chance - singles.chance)[~served].mean(), 0)
 
     def test_an_unreturned_serve_the_score_gives_to_the_receiver_is_no_double_fault(self):
         points = match()

@@ -21,6 +21,7 @@ SERVICE_BOX, SINGLES_LINE, CLEARLY_OUT = 640.0, 0.0, 15.0           # cm; the co
 # How often a reading is right, counted on the tuning matches.
 SURE, UNSURE = 0.89, 0.62             # the winner, for calls that are not / are marked unsure
 PLAYERS_CALL = 0.99                   # the winner, set by the players in the report
+SERVING_TEAM = 0.56                   # doubles: the share of points the serving team wins (227 of 403); in singles it was half
 SERVER, DEUCE, ENDS = 0.95, 0.90, 0.98
 MISSED, EXTRA = 0.04, 0.03            # points the app never saw; rallies that were not a point
 RESTS_S = 15.0, 45.0, 60.0            # how long nobody plays, in four classes: up to these, and longer
@@ -163,7 +164,8 @@ def _likelihoods(board, r):
             near_won = board.near_serves == server_won
             won = np.where(near_won == r["near_won"], right, 1 - right)
             won[board.loose:] = 0.5
-        out.append(fit * won * 0.5)
+        edge = r.get("edge", 0.5)
+        out.append(fit * won * (edge if server_won else 1 - edge))
     known = sum(r[k] is not None for k in ("near_serves", "deuce", "swapped", "near_won"))
     return out[0], out[1], np.full(n, 0.5 ** known)
 
@@ -240,8 +242,8 @@ _BOARDS = {}
 
 def read(readings):
     """readings: one dict per point in order, near_serves / deuce / swapped / near_won each True, False or None, and sure =
-    how likely near_won is right. -> (one dict per reading: the chance that the near player won, that it was no point, ...,
-    the format of play that fits best)"""
+    how likely near_won is right; edge, if not 0.5: the share of points the serving side wins. -> (one dict per reading: the
+    chance that the near player won, that it was no point, ..., the format of play that fits best)"""
     best = None
     for how in FORMATS:
         k = tuple(how)
@@ -308,7 +310,8 @@ def correct(out):
     if len(decided) < MIN_POINTS:
         return out
     known = lambda v: None if v is None or pd.isna(v) else bool(v)
-    readings = [dict(near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
+    edge = SERVING_TEAM if config.MATCH_TYPE == "doubles" else 0.5
+    readings = [dict(edge=edge, near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
                      lined_up=known(getattr(r, "lined_up", None)),
                      sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE,
