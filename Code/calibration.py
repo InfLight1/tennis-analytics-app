@@ -72,12 +72,14 @@ def get_reference_points_schema(court_w=config.TABLE_W, court_h=config.TABLE_H):
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
 
-def _read_first_frame(path):
-    """First frame of a video, or the picture itself when given an image (the court can be
-    marked on a picture taken before the video is ready). None if it can't be read."""
+def picture_at(path, seconds=0.0):
+    """The picture this far into a video (0 = its first), or the picture itself when given an image (the court can be
+    marked on one taken before the video is ready). None if there is none."""
     if str(path).lower().endswith(IMAGE_SUFFIXES):
         return cv2.imread(str(path))
     cap = cv2.VideoCapture(str(path))
+    if seconds:
+        cap.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
     ret, frame = cap.read()
     cap.release()
     return frame if ret else None
@@ -95,7 +97,7 @@ def extract_calibration_frame(video_path):
         The raw BGR frame (OpenCV's native format). Caller converts to
         RGB/JPEG/etc. as needed for its own display context.
     """
-    frame = _read_first_frame(video_path)
+    frame = picture_at(video_path)
     if frame is None:
         raise RuntimeError(f"Could not read video: {video_path}")
 
@@ -268,7 +270,7 @@ def build_perspective_transform(
     print(f"Saved {matrix_path}")
 
     # ── Bird's-eye-view sanity check image ────────────────────────────────
-    frame = _read_first_frame(video_path)
+    frame = picture_at(video_path)
     if frame is None:
         raise RuntimeError(f"Could not read video frame: {video_path}")
 

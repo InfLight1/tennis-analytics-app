@@ -118,6 +118,19 @@ async def exercise(local):
             assert await waiting() == []
             put(stage="error", analysis_failed=True, tries=1)
 
+            # nothing that looks like tennis: say what to check, and don't offer to look at the same video again
+            m._dispatches().pop(f"analysis:{JOB}", None)
+            nothing = SimpleNamespace(remote=lambda *_: {"no_play": True})
+            with patch.object(m, "to_pipeline_fps_remote", nothing), patch.object(m, "make_watch_copy_remote", SimpleNamespace(spawn=lambda *_: None)), \
+                 patch.object(m, "_run_detection_chunked", lambda *_: None), patch.object(m, "run_cpu_pipeline_remote", nothing):
+                m.run_full_job_remote.local(JOB, "ball", "players")
+            st = await status()
+            assert st["stage"] == "error" and st["message"] == m.NO_PLAY and not st["can_retry"], st
+            assert await retry(mine) == 409
+            m._queue_analysis(JOB)
+            fail()
+            assert (await status())["message"] == m.ANALYSIS_FAILED, "a new court marking starts afresh"
+
             Path(paths["video_path"]).unlink()
             assert not (await status())["can_retry"], "no video left: nothing to try again with"
     print("PASS: failed matches say so in plain words and can be tried again, three times at most")

@@ -257,6 +257,11 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
             "fps": round((end_frame - start_frame) / seconds, 2) if seconds else None}
 
 
+def _marked_moment(p):
+    """The second of the video whose picture the court was marked on: 0, or later when the phone wasn't up yet at the start."""
+    return float((_read_json(f"{p['job_dir']}/match.json", {}) or {}).get("marked_moment", 0.0))
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=8.0, timeout=3600)
 def camera_path_remote(job_id: str) -> int:
     """Follow the background so a bumped or swaying phone doesn't break the court map. Runs beside detection."""
@@ -267,7 +272,7 @@ def camera_path_remote(job_id: str) -> int:
 
     volume.reload()
     p = _job_paths(job_id)
-    times, poses = camera_steady.camera_path(p["video_path"], 0.0)   # the court is marked on the first frame
+    times, poses = camera_steady.camera_path(p["video_path"], _marked_moment(p))
     camera_steady.save_path(p["camera_path"], times, poses)
     volume.commit()
     return sum(pose is None for pose in poses)
@@ -490,7 +495,8 @@ def run_cpu_pipeline_remote(job_id: str):
             boxes = _raw_boxes(p)
             if boxes:
                 events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
-                                             camera_steady.load_path(p["camera_path"]), workers=32,   # cpu=16 is 32 threads
+                                             camera_steady.load_path(p["camera_path"]), _marked_moment(p),
+                                             workers=32,              # cpu=16 is 32 threads
                                              doubles=config.MATCH_TYPE == "doubles")
         except Exception as e:
             print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
@@ -506,7 +512,14 @@ def run_cpu_pipeline_remote(job_id: str):
     # against hand-labeled shots. Computed on the raw events
     # (rally_id/event_type/frame/table_x, none of which change under the
     # relabel passes below) and merged into the final stable-events CSV.
-    events_df = pd.read_csv(p["events_csv_path"])
+    try:
+        events_df = pd.read_csv(p["events_csv_path"])
+    except pd.errors.EmptyDataError:
+        events_df = pd.DataFrame()
+    if events_df.empty:
+        print(f"[job {job_id}] no play found")
+        volume.commit()
+        return {"no_play": True}
     classified_df = shot_type.classify_shot_types(events_df)
     shot_type_summary = shot_type.shot_type_summary(classified_df)
 
@@ -846,10 +859,12 @@ def _submit_once(job_id, step, stage, message, task, *args, **fields):
 
 def _queue_analysis(job_id, tries=1):
     return _submit_once(job_id, "analysis", "queued", "Waiting to start...",
-                        run_full_job_remote, BALL_MODEL_NAME, PLAYER_MODEL_NAME, tries=tries, analysis_failed=False)
+                        run_full_job_remote, BALL_MODEL_NAME, PLAYER_MODEL_NAME, tries=tries, analysis_failed=False, no_play=False)
 
 
 ANALYSIS_FAILED = "Something went wrong while analyzing this match. Your video is still saved."
+NO_PLAY = ("We couldn't find any tennis in this video. Check that the whole court is in the picture and that you marked "
+           "the right court, then send it again.")
 OUT_OF_TRIES = "We couldn't finish this match. Please upload the video again."
 JOIN_FAILED = "The video didn't come through in one piece. Please send it again."
 MAX_ANALYSIS_TRIES = 3
@@ -876,8 +891,10 @@ def _checked_status(job_id, status, now):
     if status.get("stage") == "error":
         saved = os.path.exists(p["video_path"]) and os.path.exists(p["matrix_path"])
         analysis = status.get("analysis_failed", saved)              # matches from before this was noted down
-        status["can_retry"] = bool(analysis and saved and status.get("tries", 1) < MAX_ANALYSIS_TRIES)
-        status["message"] = JOIN_FAILED if not analysis else ANALYSIS_FAILED if status["can_retry"] else OUT_OF_TRIES
+        empty = bool(status.get("no_play"))                          # trying again would find nothing again
+        status["can_retry"] = bool(analysis and saved and not empty and status.get("tries", 1) < MAX_ANALYSIS_TRIES)
+        status["message"] = (NO_PLAY if empty else JOIN_FAILED if not analysis else
+                             ANALYSIS_FAILED if status["can_retry"] else OUT_OF_TRIES)
     return status
 
 
@@ -916,6 +933,11 @@ def run_full_job_remote(job_id: str, ball_model_name: str, player_model_name: st
         result = run_cpu_pipeline_remote.remote(job_id)
 
         volume.reload()
+        if result.get("no_play"):
+            _write_status(job_id, stage="error", message=NO_PLAY, no_play=True, analysis_failed=True)
+            _dispatches().pop(f"analysis:{job_id}", None)
+            _alert_players(job_id, "No tennis found", "Open the app to see what to check.")
+            return
         p = _job_paths(job_id)
         with open(p["report_json_path"]) as f:
             report_json = json.load(f)
@@ -1420,19 +1442,19 @@ def finish_recording_remote(job_id: str, pieces: int, size: int, segments=None):
 
 
 # ---------------------------------------------------------------------------
-# Court found automatically (2026-10-14): Code/court_detect.py fits the court
-# lines in the marking picture, and the page pre-places the 7 points for the
+# Court found automatically (2026-10-14): Code/court_finder.py fits the court
+# lines and the net in the marking picture, and the page pre-places the 7 points for the
 # player to check (and drag). Below its confidence bar the page falls back to
 # tapping. Runs in its own small CPU function (the web container is tiny).
 # ---------------------------------------------------------------------------
-@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=2.0, timeout=120)
+@app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=2.0, timeout=240)
 def guess_court_remote(job_id: str) -> dict:
     import sys
     import time
     sys.path.insert(0, "/root/Code")
     import cv2
     import calibration
-    import court_detect
+    import court_finder
 
     volume.reload()
     p = _job_paths(job_id)
@@ -1444,7 +1466,7 @@ def guess_court_remote(job_id: str) -> dict:
     else:
         return {"ok": False, "error": "no picture yet"}
     t0 = time.time()
-    res = court_detect.detect_court(frame)
+    res = court_finder.find_court(frame)
     out = {"ok": bool(res["ok"]), "score": res["score"], "points": res["points"],
            "seconds": round(time.time() - t0, 1)}
     print(f"[job {job_id}] court guess: ok={out['ok']} score={out['score']} in {out['seconds']}s")
@@ -1831,11 +1853,22 @@ def web_app():
     def _calib_frame_path(job_id: str) -> str:
         return f"{_job_paths(job_id)['job_dir']}/input/calib_frame.jpg"
 
+    def _picture_moment_path(job_id: str) -> str:
+        return f"{_job_paths(job_id)['job_dir']}/input/calib_frame.json"
+
+    def _keep_picture(job_id, jpeg, at):
+        """The picture the court is marked on, `at` seconds into the video."""
+        with open(_calib_frame_path(job_id), "wb") as f:
+            f.write(jpeg)
+        with open(_picture_moment_path(job_id), "w") as f:
+            json.dump({"at": at}, f)
+        volume.commit()
+
     @fastapi_app.post("/api/record/{job_id}/frame")
     @fastapi_app.post("/api/upload/{job_id}/frame")
-    async def record_frame(job_id: str, file: UploadFile = File(...)):
+    async def record_frame(job_id: str, file: UploadFile = File(...), at: float = Form(0.0)):
         """The marking picture sent by the page before the video is ready: a camera still at the
-        start of a recording, or the first picture of an uploaded video (taken on the device)."""
+        start of a recording, or the picture `at` seconds into an uploaded video (taken on the device)."""
         if not os.path.isdir(_parts_dir(job_id)):
             volume.reload()
         if not os.path.isdir(_parts_dir(job_id)):
@@ -1843,9 +1876,7 @@ def web_app():
         data = await file.read()
         if len(data) > 20 * 1024 * 1024:
             return JSONResponse({"error": "Picture too large"}, status_code=413)
-        with open(_calib_frame_path(job_id), "wb") as f:
-            f.write(data)
-        await asyncio.to_thread(volume.commit)   # can take seconds; don't hold up other players (load test 2026-10-29)
+        await asyncio.to_thread(_keep_picture, job_id, data, at)   # can take seconds; don't hold up other players (load test 2026-10-29)
         return JSONResponse({
             "job_id": job_id,
             "point_labels": calibration.EXTENDED_POINT_LABELS,
@@ -1953,15 +1984,20 @@ def web_app():
         })
 
     @fastapi_app.get("/api/frame/{job_id}")
-    def get_calibration_frame(job_id: str):
+    def get_calibration_frame(request: Request, job_id: str, at: float | None = None):
+        """The picture to mark the court on. at: the one so many seconds into the video, from now on the marking picture."""
+        if at is not None and not accts.can_change(request.state.user, job_id):
+            return JSONResponse({"error": "This match belongs to someone else."}, status_code=403)
         volume.reload()
-        p = _job_paths(job_id)
-        if os.path.exists(_calib_frame_path(job_id)):        # recorded in the app: the still from the start
-            return FileResponse(_calib_frame_path(job_id), media_type="image/jpeg")
-        frame = calibration.extract_calibration_frame(p["video_path"])
-        ok, buf = cv2.imencode(".jpg", frame)
+        p, still = _job_paths(job_id), _calib_frame_path(job_id)
+        if at is None and os.path.exists(still):             # sent by the page, or chosen before
+            return FileResponse(still, media_type="image/jpeg")
+        frame = calibration.picture_at(p["video_path"], at or 0.0) if os.path.exists(p["video_path"]) else None
+        ok, buf = cv2.imencode(".jpg", frame) if frame is not None else (False, None)
         if not ok:
-            return JSONResponse({"error": "Could not encode frame"}, status_code=500)
+            return JSONResponse({"error": "There is no such picture"}, status_code=404)
+        if at is not None:
+            _keep_picture(job_id, buf.tobytes(), at)
         return Response(content=buf.tobytes(), media_type="image/jpeg")
 
     calibrate_lock = threading.Lock()
@@ -1983,7 +2019,8 @@ def web_app():
         try:
             os.makedirs(_job_paths(job_id)["job_dir"], exist_ok=True)
             with open(f"{_job_paths(job_id)['job_dir']}/match.json", "w", encoding="utf-8") as f:
-                json.dump({"type": "doubles" if match_type == "doubles" else "singles"}, f)
+                json.dump({"type": "doubles" if match_type == "doubles" else "singles",
+                           "marked_moment": (_read_json(_picture_moment_path(job_id), {}) or {}).get("at", 0.0)}, f)
             if match_type != "doubles":   # doubles boxes hold team names, not one player each
                 await asyncio.to_thread(accts.auto_claim, job_id,
                                         {"player_1": player1_name, "player_2": player2_name})
@@ -2045,7 +2082,7 @@ def web_app():
             _write_status(job_id, stage="calibrating", message="Building perspective transform...")
         calibration.build_perspective_transform(
             clicked_points_px=clicked_points_px,
-            video_path=_calib_frame_path(job_id) if early else p["video_path"],
+            video_path=_calib_frame_path(job_id) if os.path.exists(_calib_frame_path(job_id)) else p["video_path"],
             matrix_path=p["matrix_path"],
             birdeye_check_path=p["birdeye_check_path"],
             display=False,

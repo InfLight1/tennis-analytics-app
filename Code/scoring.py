@@ -29,4 +29,4 @@ def by_player(outcomes_df, end_swaps=None):
         called = {r.winner, r.loser} == {"near", "far"}
         rows.append(dict(rally_id=r.rally_id, near_player=near, far_player=far, server=player.get(r.server),
                          point_winner=player[r.winner] if called else None))
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=["rally_id", "near_player", "far_player", "server", "point_winner"])

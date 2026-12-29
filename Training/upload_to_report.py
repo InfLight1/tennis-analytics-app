@@ -46,28 +46,40 @@ KINDS = {
     "doubles_hevc": ("vYhlvjCenpM", 900, 180, None, [*HEVC, *AAC], "mov"),
     "very_short": ("FHKh3CLIxMA", 100, 25, None, [*H264, *AAC], "mp4"),
     "nobody_plays": ("XQ0P5aH3Kes", 1, 60, "loop=1500:1:0", [*H264, *AAC], "mp4"),
+    "phone_up_late": ("YI9KjALM9q8", 100, 150, None, [*H264, *AAC], "late"),
+    "empty_court": ("AausIZwctbQ", 0, 15, "loop=2:360:0", [*H264, "-an"], "mp4"),
     "fast_start_missing": ("5fTw6ytQS60", 30, 150, None, [*H264, *AAC, "-movflags", "-faststart"], "mp4"),
     "matroska": ("JjTnY3O61Jw", 30, 150, None, [*H264, *AAC], "mkv"),
     "web_recorder_android": ("Zi5lvqmDCoM_s1", 30, 150, None, ["-c:v", "libvpx", "-b:v", "8M", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus"], "webm"),
     "web_recorder_iphone": ("hjDXclS8FCo", 200, 150, None, [*H264, *AAC, "-movflags", "frag_keyframe+empty_moov+default_base_moof"], "recorded.mp4"),
 }
 RECORDED = {"web_recorder_android", "web_recorder_iphone"}
+EMPTY = ROOT / "Training" / "empty_courts"        # nobody plays there and nobody marked them: any court marking will do
+
+
+def source(match):
+    empty = EMPTY / f"{match}.mp4"
+    return empty if empty.exists() else RUNS / match / "video_30fps_1080p.mp4"
 
 
 def make_file(name, folder):
     match, start, seconds, video_filter, options, kind = KINDS[name]
-    ending = {"turned": "mov", "trimmed": "mov", "recorded.mp4": "mp4"}.get(kind, kind)
+    ending = {"turned": "mov", "trimmed": "mov", "recorded.mp4": "mp4", "late": "mp4"}.get(kind, kind)
     out = folder / f"{name}.{ending}"
     if out.exists():
         return out
     ff = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
-    first = folder / f"{name}.first.{ending}" if kind in ("turned", "trimmed") else out
-    subprocess.run([*ff, "-ss", str(start), "-t", str(seconds), "-i", str(RUNS / match / "video_30fps_1080p.mp4"),
+    first = folder / f"{name}.first.{ending}" if kind in ("turned", "trimmed", "late") else out
+    subprocess.run([*ff, "-ss", str(start), "-t", str(seconds), "-i", str(source(match)),
                     *(["-vf", video_filter] if video_filter else []), *options, str(first)], check=True)
     if kind == "turned":         # held the other way round: the file only says "turn me by 180 degrees"
         subprocess.run([*ff, "-display_rotation", "180", "-i", str(first), "-c", "copy", str(out)], check=True)
     elif kind == "trimmed":      # trimmed on the phone: the cut lies between two whole pictures, the file says where to start
         subprocess.run([*ff, "-ss", "7.3", "-i", str(first), "-c", "copy", str(out)], check=True)
+    elif kind == "late":         # record was pressed first: 40 s of a phone being carried around, then it hangs on the fence
+        carried = "[0:v]trim=0:40,setpts=PTS-STARTPTS,crop=480:270:'700+400*sin(t)':'700+90*sin(2*t)',scale=1920:1080,rotate='0.6*sin(t)'"
+        subprocess.run([*ff, "-i", str(first), "-filter_complex", f"{carried},setsar=1[a];[0:v]setsar=1[b];[0:a]atrim=0:40,asetpts=PTS-STARTPTS[c];"
+                        "[a][c][b][0:a]concat=n=2:v=1:a=1[v][s]", "-map", "[v]", "-map", "[s]", *options, str(out)], check=True)
     if first != out:
         first.unlink()
     return out
@@ -78,7 +90,8 @@ def known_points(match, height):
     import cv2
     import numpy as np
     import court_detect
-    court = np.linalg.inv(np.load(RUNS / match / "image_to_court_1080p.npy"))
+    marked = "lGhyuHr3yek" if (EMPTY / f"{match}.mp4").exists() else match
+    court = np.linalg.inv(np.load(RUNS / marked / "image_to_court_1080p.npy"))
     at = cv2.perspectiveTransform(np.array([[p] for p in court_detect.POINTS.values()], float), court)[:, 0] * height / 1080
     return {label: [float(x), float(y)] for label, (x, y) in zip(court_detect.POINTS, at)}
 
@@ -172,8 +185,13 @@ def one(m, client, name, video):
     while status()["stage"] == "preparing":
         time.sleep(1)
     assert status()["stage"] == "uploaded", status()
-    guess = ask("GET", f"/api/court-guess/{job}")
-    row["court"] = "found" if guess.get("ok") else "marked"
+    for at in (0, 60) if name == "phone_up_late" else (0,):       # as the page does
+        if client.request("GET", f"/api/frame/{job}", params={"at": at}).status_code != 200:
+            break
+        guess = ask("GET", f"/api/court-guess/{job}")
+        if guess.get("ok"):
+            break
+    row["court"] = f"found at {at} s" if guess.get("ok") else "marked"
     path = m._job_paths(job)
     points = guess["points"] if guess.get("ok") else known_points(match, calibration.extract_calibration_frame(path["video_path"]).shape[0])
     began = time.time()
@@ -186,7 +204,7 @@ def one(m, client, name, video):
     if now["stage"] == "done":
         profile = ask("GET", f"/api/profile/{job}")
         row.update(points=profile.get("match", {}).get("points_scored"), report=bool(profile.get("players")),
-                   old_step=not os.path.exists(path["camera_path"]))
+                   old_step="formation" not in Path(path["events_csv_path"]).read_text(encoding="utf-8").split("\n", 1)[0])
         for _ in range(60):
             if os.path.exists(path["watch_path"]):
                 break

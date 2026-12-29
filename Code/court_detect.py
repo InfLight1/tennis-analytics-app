@@ -155,19 +155,28 @@ def _score(H, hit, w, h):
     return hits - 0.5 * float(wt[~on].sum()), hits / float(wt.sum())
 
 
+CORNERS = np.array([[0, 0], [0, COURT_H], [COURT_W, COURT_H], [COURT_W, 0]], np.float32)
+CORNERS_AND_NET = np.array([*np.c_[CORNERS, np.ones(4)], (NET, COURT_H / 2, 1.0)])
+
+
 def _plausible(H, w, h):
     """A camera behind one baseline: near baseline low in the picture and wide, far baseline
-    higher and narrower (but not a sliver), court roughly centred, net between them."""
-    c = _project(H, np.array([[0, 0], [0, COURT_H], [COURT_W, COURT_H], [COURT_W, 0], [NET, COURT_H / 2]]))
-    near_w, far_w = c[1, 0] - c[0, 0], c[2, 0] - c[3, 0]
-    near_y, far_y = (c[0, 1] + c[1, 1]) / 2, (c[2, 1] + c[3, 1]) / 2
-    mid_x = (c[0, 0] + c[1, 0] + c[2, 0] + c[3, 0]) / 4
-    return (near_w > w * 0.25 and 0.15 * near_w < far_w < 0.95 * near_w
-            and near_y > h * 0.35 and near_y - far_y > h * 0.15 and far_y > -h * 0.05
-            and -0.1 * w < mid_x < 1.1 * w and far_y < c[4, 1] < near_y)
+    higher and narrower (but not a sliver), court roughly centred, net between them. H: one, or many at once."""
+    p = CORNERS_AND_NET @ np.swapaxes(H, -1, -2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x, y = np.moveaxis(p[..., :2] / p[..., 2:], -1, 0)
+        near_w, far_w = x[..., 1] - x[..., 0], x[..., 2] - x[..., 3]
+        near_y, far_y = (y[..., 0] + y[..., 1]) / 2, (y[..., 2] + y[..., 3]) / 2
+        mid_x = x[..., :4].mean(axis=-1)
+        return ((near_w > w * 0.25) & (0.15 * near_w < far_w) & (far_w < 0.95 * near_w)
+                & (near_y > h * 0.35) & (near_y - far_y > h * 0.15) & (far_y > -h * 0.05)
+                & (-0.1 * w < mid_x) & (mid_x < 1.1 * w) & (far_y < y[..., 4]) & (y[..., 4] < near_y))
 
 
-CORNERS = np.array([[0, 0], [0, COURT_H], [COURT_W, COURT_H], [COURT_W, 0]], np.float32)
+SQUARE = np.array([[0, 0], [0, 1], [1, 1], [1, 0]], np.float32)
+# From the court to a square, for every pair of lines across with every pair along: which real lines the four in the picture are.
+MODELS = np.array([cv2.getPerspectiveTransform(np.array([[near, left], [near, right], [far, right], [far, left]], np.float32), SQUARE)
+                   for near, far in itertools.combinations(ACROSS, 2) for left, right in itertools.combinations(ALONG, 2)])
 
 
 def _refine(H, hit, w, h, movable=range(8)):
@@ -193,7 +202,20 @@ def _refine(H, hit, w, h, movable=range(8)):
     return H
 
 
-def detect_court(frame_bgr):
+def _distinct(cands, most, apart=15):
+    """The best guesses (score, H) that put a corner of the court somewhere else, best first."""
+    kept = np.empty((0, 4, 2))
+    for _, H in cands:
+        corners = _project(H, CORNERS.astype(float))
+        if (np.abs(kept - corners).max(axis=(1, 2)) > apart).all():
+            kept = np.append(kept, corners[None], axis=0)
+            yield H
+            if len(kept) == most:
+                return
+
+
+def detect_court(frame_bgr, others=0):
+    """others: also give back so many other guesses at where the court is ("others", best first)."""
     h0, w0 = frame_bgr.shape[:2]
     s = WORK_W / w0
     img = cv2.resize(frame_bgr, (WORK_W, int(round(h0 * s))), interpolation=cv2.INTER_AREA)
@@ -202,8 +224,6 @@ def detect_court(frame_bgr):
     hit = cv2.dilate(white, np.ones((5, 5), np.uint8))
     across, along = find_lines(white)
     cands = []   # (score, H) of every plausible guess
-    model_across = list(itertools.combinations(range(4), 2))
-    model_along = list(itertools.combinations(range(4), 2))
     for a1, a2 in itertools.combinations(across, 2):
         # lower line in the image = nearer the camera
         ya = lambda l: (l[2] - l[0] * w / 2) / l[1] if abs(l[1]) > 1e-6 else 1e9
@@ -215,29 +235,16 @@ def detect_court(frame_bgr):
             corners = [_meet(near_l, left_l), _meet(near_l, right_l), _meet(far_l, right_l), _meet(far_l, left_l)]
             if any(c is None for c in corners):
                 continue
-            img_pts = np.array(corners, np.float32)
-            for i, j in model_across:
-                for k, m in model_along:
-                    court_pts = np.array([[ACROSS[i], ALONG[k]], [ACROSS[i], ALONG[m]],
-                                          [ACROSS[j], ALONG[m]], [ACROSS[j], ALONG[k]]], np.float32)
-                    H = cv2.getPerspectiveTransform(court_pts, img_pts).astype(np.float64)
-                    if not _plausible(H, w, h):
-                        continue
-                    sc, _ = _score(H, hit, w, h)
-                    cands.append((sc, H))
+            to_picture = cv2.getPerspectiveTransform(SQUARE, np.array(corners, np.float32)) @ MODELS
+            for H in to_picture[_plausible(to_picture, w, h)]:
+                cands.append((_score(H, hit, w, h)[0], H / H[2, 2]))
     if not cands:
-        return {"ok": False, "score": 0.0, "points": None, "H": None}
+        return {"ok": False, "score": 0.0, "points": None, "H": None, "others": []}
     fine = cv2.dilate(white, np.ones((3, 3), np.uint8))
     # Refine the few best distinct guesses, not just the top one: lines of a second court painted inside
     # (kids' / pickleball lines) can give a wrong guess the top raw score that refining doesn't fix.
     cands.sort(key=lambda t: -t[0])
-    tops = []
-    for sc, Hc in cands:
-        near = _project(Hc, CORNERS.astype(float))
-        if all(np.abs(near - _project(Ht, CORNERS.astype(float))).max() > 15 for Ht in tops):
-            tops.append(Hc)
-        if len(tops) == REFINE_TOP:
-            break
+    tops = list(_distinct(cands, REFINE_TOP))
     H = max((_refine(Hc, fine, w, h) for Hc in tops), key=lambda Hr: _score(Hr, fine, w, h)[0])
     # On courts with a second set of lines (kids' / pickleball) refining can walk the small far corners onto
     # them (Dec 13, exam day court b0zYvD-8PjY). If an unrefined guess clearly beats that, keep its far
@@ -251,6 +258,7 @@ def detect_court(frame_bgr):
     H_full /= H_full[2, 2]
     pts = _project(H_full, np.array(list(POINTS.values())))
     return {"ok": frac >= OK_SCORE, "score": round(float(frac), 3), "H": H_full,
+            "others": [S @ Ho for Ho in _distinct(cands[:20000], others)] if others else [],
             "points": {k: [round(float(x), 1), round(float(y), 1)] for k, (x, y) in zip(POINTS, pts)}}
 
 

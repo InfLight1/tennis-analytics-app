@@ -293,6 +293,10 @@ def _classify_rally_ending(g):
                 "final_table_x": final_x, "final_table_y": final_y}
 
 
+OUTCOME_COLUMNS = ["rally_id", "server", "winner", "loser", "reason", "error_type", "final_table_x", "final_table_y", "serve_fault",
+                   "start_frame", "end_frame", "n_hits"]
+
+
 def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
     """How every rally ended. end_swaps: which player is at which end ({rally_id: swapped}), one more check on the score."""
     out = as_seen(events_df, fps, end_swaps)
@@ -327,7 +331,7 @@ def as_seen(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
             "end_frame": int(g["frame"].max()),
             "n_hits": int(len(hits)),
         })
-    out = pd.DataFrame(rows)
+    out = pd.DataFrame(rows, columns=OUTCOME_COLUMNS)
     if TWO_SERVES and len(out):
         out = mark_first_serve_faults(out, fps)
     if DROP_BETWEEN_POINT_FEEDS and len(out):
@@ -574,7 +578,7 @@ def serve_attempts(outcomes_df, fps=config.TRACKER_FRAME_RATE):
         keep.append(r.rally_id in confirmed or last_end is None or r.start_frame - last_end >= MIN_SERVE_GAP_S * fps)
         if keep[-1]:
             last_end = r.end
-    df = df[keep].reset_index(drop=True)
+    df = df[np.array(keep, bool)].reset_index(drop=True)      # an empty plain list would drop the columns
     # One player serves a whole game, so "serves" from the other end in the
     # middle of someone's service game are the ball being hit back to the
     # server between points (labeled clip: none were serves). Several can

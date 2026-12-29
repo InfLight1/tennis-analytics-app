@@ -570,6 +570,7 @@ html[data-app] .match-guide,html[data-app] .match-heading{display:none}
           <div class="row calib-actions">
             <button type="button" class="btn" id="undoPointBtn">Undo last point</button>
             <button type="button" class="btn" id="resetPointsBtn">Start over</button>
+            <button type="button" class="btn" id="nextMomentBtn">Show a later moment</button>
           </div>
           <div id="checkPanel" class="hidden">
             <div><span class="legend-swatch" style="background:#22d3ee"></span><b>Check the drawn court lines.</b>
@@ -1278,8 +1279,8 @@ $("resumeBtn").addEventListener("click", async () => {
 // Mark the court while the server puts the video together (2026-10-14): the first picture is
 // taken from the video on this device and sent ahead, so the court is found straight away.
 // Where this browser can't read the video (e.g. iPhone files in some desktop browsers), it
-// waits for the server and uses the server's first picture, as before.
-function firstFrame(file) {
+// waits for the server and uses the server's pictures.
+function pictureAt(file, seconds) {
   return new Promise((resolve) => {
     const v = document.createElement("video");
     const url = URL.createObjectURL(file);
@@ -1288,7 +1289,7 @@ function firstFrame(file) {
     v.muted = true;
     v.playsInline = true;
     v.preload = "auto";
-    v.onloadedmetadata = () => { v.currentTime = 0.001; };   // ask for the very first picture
+    v.onloadedmetadata = () => { if (seconds < v.duration) v.currentTime = seconds || 0.001; else finish(null); };
     v.onseeked = () => {
       if (!v.videoWidth) return finish(null);
       const c = document.createElement("canvas");
@@ -1319,21 +1320,53 @@ async function waitForVideo(job) {
   }
 }
 
+// Some players press record first and hang the phone up afterwards, so the court isn't in the first picture. Then
+// the app looks for it at later moments by itself, and "Show a later moment" goes through all of these.
+const MOMENTS = [0, 60, 180, 300, 600, 30];      // seconds into the video
+const LOOK_AT = 3;                               // so many by itself
+let moment = 0, videoOnDevice = null, changingPicture = false;       // no tapping on a picture that is about to go
+
+// Puts the picture `seconds` into the video on the screen, and sends it ahead where the server doesn't have the video yet.
+async function showMoment(seconds) {
+  changingPicture = true;
+  const shown = await bringPicture(jobId, seconds).catch(() => false);
+  changingPicture = false;
+  return shown;
+}
+
+async function bringPicture(job, seconds) {
+  if (videoOnDevice) {
+    const still = await pictureAt(videoOnDevice, seconds);
+    if (still && jobId === job) {
+      const form = new FormData();
+      form.append("file", still, "court.jpg");
+      form.append("at", seconds);
+      try {
+        const res = await fetch(`${backendUrl()}/api/upload/${job}/frame`, { method: "POST", body: form });
+        if (res.ok && jobId === job) { await showFrame(URL.createObjectURL(still)); return true; }
+      } catch (e) { /* use the server's picture instead */ }
+    }
+  }
+  const res = await fetch(`${backendUrl()}/api/frame/${job}?at=${seconds}`);
+  if (!res.ok || jobId !== job) return false;
+  await showFrame(URL.createObjectURL(await res.blob()));
+  return true;
+}
+
+$("nextMomentBtn").addEventListener("click", async () => {
+  clickedPoints = {};
+  clickOrder = [];
+  autoPlaced = false;
+  do moment = (moment + 1) % MOMENTS.length; while (!(await showMoment(MOMENTS[moment])) && moment);
+  pointsChanged();
+  await guessCourt();
+});
+
 async function startEarlyMarking(file) {
   const job = jobId;
-  const still = await firstFrame(file);
-  if (still && jobId === job) {
-    const form = new FormData();
-    form.append("file", still, "court.jpg");
-    try {
-      const res = await fetch(`${backendUrl()}/api/upload/${job}/frame`, { method: "POST", body: form });
-      if (res.ok) {
-        showFrame(URL.createObjectURL(still));
-        guessCourt();
-        return;
-      }
-    } catch (e) { /* use the server's picture instead */ }
-  }
+  videoOnDevice = file;
+  if (await pictureAt(file, 0) && await showMoment(0)) { findCourt(); return; }
+  videoOnDevice = null;
   $("instruction").textContent = "Putting your video together… the court picture appears in a moment.";
   const problem = await waitForVideo(job);
   if (jobId !== job) return;
@@ -1349,11 +1382,12 @@ async function loadFrame() {
   const res = await fetch(`${backendUrl()}/api/frame/${jobId}`);
   if (!res.ok) { $("instruction").textContent = "Couldn't load a frame from the video. Try again in a minute."; return; }
   showFrame(URL.createObjectURL(await res.blob()));
-  guessCourt();
+  findCourt();
 }
 
 function showFrame(src) {
   const img = new Image();
+  const shown = new Promise((resolve) => { img.addEventListener("load", resolve); img.addEventListener("error", resolve); });
   img.onload = () => {
     const canvas = $("frameCanvas");
     const maxW = 900;
@@ -1368,6 +1402,7 @@ function showFrame(src) {
     updateInstruction();
   };
   img.src = src;
+  return shown;
 }
 
 // ── Court model + client-side fit (calibration check, Week 2 #6) ─────
@@ -1648,7 +1683,7 @@ function toOrig(clientX, clientY) {
 
 function placePoint(clientX, clientY) {
   const remaining = POINT_LABELS.filter((l) => !(l in clickedPoints));
-  if (remaining.length === 0 || !$("frameCanvas")._img) return;
+  if (remaining.length === 0 || !$("frameCanvas")._img || changingPicture) return;
   const label = remaining[0];
   clickedPoints[label] = toOrig(clientX, clientY);
   clickOrder.push(label);
@@ -1702,30 +1737,49 @@ function hideLoupe() { $("loupe").style.display = "none"; }
 // when it is confident, the 7 points are placed for the player to check; any dot can be dragged.
 let autoPlaced = false, guessing = false;
 const AUTO_BANNER = {
-  looking: ["Finding the court for you…", "This takes a few seconds (up to about 15). The 7 dots appear on their own, or you can start tapping them yourself."],
+  looking: ["Finding the court for you…", "This usually takes less than half a minute. The 7 dots appear on their own, or you can start tapping them yourself."],
   found: ["Court found automatically.", "Check that the drawn lines sit on the court's painted lines, and drag any dot that's off."],
-  none: ["Couldn't find the court in this picture.", "Tap the 7 points below; the small picture next to each step shows where."],
+  none: ["Couldn't find the court in this picture.", "Tap the 7 points below; the small picture next to each step shows where. If the court isn't in the picture yet, press \"Show a later moment\"."],
   tapped: ["You're marking the court yourself.", "That works just as well; the small picture shows where each point goes."],
 };
 function setAutoBanner(state) {
   const b = $("autoBanner");
+  $("nextMomentBtn").disabled = state === "looking";
   b.classList.toggle("hidden", !state);
   if (!state) return;
   b.dataset.state = state;
   [$("abTitle").textContent, $("abText").textContent] = AUTO_BANNER[state];
 }
-async function guessCourt() {
+async function findCourt() {
   const job = jobId;
-  if (!job) return;
+  moment = 0;
+  let best = 0, bestScore = -1;
+  for (let i = 0; i < LOOK_AT; i++) {
+    if (i && !(await showMoment(MOMENTS[i]))) break;
+    moment = i;
+    const { state, score } = await guessCourt(i + 1 < LOOK_AT);
+    if (jobId !== job || state !== "none") return;
+    if (score > bestScore) [best, bestScore] = [i, score];
+  }
+  if (best !== moment && await showMoment(MOMENTS[best])) moment = best;     // nowhere: the picture that looks most like a court
+  guessing = false;
+  setAutoBanner("none");
+  updateInstruction();
+}
+
+async function guessCourt(more = false) {       // more: if it isn't in this picture, others follow
+  const job = jobId;
+  if (!job) return {};
   guessing = true;
   autoPlaced = false;
   setAutoBanner("looking");
   updateInstruction();
-  let state = "none";
+  let state = "none", score = 0;
   try {
     const res = await fetch(`${backendUrl()}/api/court-guess/${job}`);
     const data = await res.json();
-    if (jobId !== job) return;
+    if (jobId !== job) return {};
+    score = data.score || 0;
     if (Object.keys(clickedPoints).length) state = "tapped";      // they started tapping: keep their points
     else if (res.ok && data.ok && data.points) {
       clickedPoints = Object.fromEntries(POINT_LABELS.filter((l) => data.points[l]).map((l) => [l, data.points[l]]));
@@ -1737,9 +1791,11 @@ async function guessCourt() {
       pointsChanged();
     }
   } catch (e) { /* tapping still works */ }
+  if (state === "none" && more) return { state, score };
   guessing = false;
   setAutoBanner(state);
   updateInstruction();
+  return { state, score };
 }
 
 // Drag a placed dot (mouse or finger) to fix it; tap elsewhere to place the next point.

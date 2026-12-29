@@ -12,6 +12,7 @@ import ball_linker
 import camera_steady
 import config
 import court_camera
+import court_finder
 import hit_sounds
 import next_court
 import point_rules
@@ -22,30 +23,33 @@ WIDTH = 3840                 # pixel settings are for 4K; smaller videos are sca
 MIN_COVERAGE = 0.6           # share of the court lines and net the camera must explain
 SURE_COVERAGE = 0.8          # below this it is worked out on other moments of the match as well
 OTHER_MOMENTS = (0.2, 0.4, 0.6, 0.8)             # of the video
+BETTER = 0.02                # the marked court stays unless the app's own find explains the picture better than this
 FORMATION_BEFORE, FORMATION_AFTER = 20, 75       # frames around a formation in which its serve is hit
 CUT_SLACK = 10
 
 BALL_XY = ["pixel_x", "pixel_y", "x1", "y1", "x2", "y2"]
 
 
-def fit_camera(image_to_court, image, players=None, **how):
-    """The 3D camera behind the marked view, from the court matrix sharpened on the picture. In 4K pixels."""
+def _in_4k(image):
     h, w = image.shape[:2]
-    s = WIDTH / w
-    size = (WIDTH, round(h * s))
-    if s != 1:
-        image = cv2.resize(image, size, interpolation=cv2.INTER_CUBIC)
+    return image if w == WIDTH else cv2.resize(image, (WIDTH, round(h * WIDTH / w)), interpolation=cv2.INTER_CUBIC)
+
+
+def fit_camera(image_to_court, image, players=None):
+    """The 3D camera behind the marked view, from the court matrix sharpened on the picture. In 4K pixels."""
+    s = WIDTH / image.shape[1]
+    image = _in_4k(image)
     to_court = np.asarray(image_to_court, float) @ np.diag([1 / s, 1 / s, 1.0])
     H = np.diag([1920 / WIDTH, 1920 / WIDTH, 1.0]) @ np.linalg.inv(to_court)
     mask = [] if players is None else (players[["x1", "y1", "x2", "y2"]].to_numpy(float) * s).tolist()
-    return court_camera.calibrate(H / H[2, 2], size, image, mask, **how)
+    return court_camera.calibrate(H / H[2, 2], (WIDTH, image.shape[0]), image, mask)
 
 
 def find_camera(video, image_to_court, players, fps, path=None, marked_at=0.0):
     """The camera behind the marked view, or None when there is no picture. players: boxes in the marked view.
     In one picture faint lines can be too hard to see, or somebody stands on them: then the best of a few moments counts,
-    as long as it is known how the phone moved since (path)."""
-    def look(seconds, **how):
+    as long as it is known how the phone moved since (path). The court may also be marked badly: then the app's own find counts."""
+    def picture(seconds):
         image = _picture(video, seconds)
         if image is None:
             return None
@@ -55,20 +59,25 @@ def find_camera(video, image_to_court, players, fps, path=None, marked_at=0.0):
             if move is None:
                 return None
             image = cv2.warpPerspective(image, move, (width, height))
-        return fit_camera(image_to_court, image, players[(players.frame - seconds * fps).abs() <= 1], **how)
+        return image
 
-    marked = look(marked_at, searches=0)
+    def look(seconds):
+        image = picture(seconds)
+        return None if image is None else fit_camera(image_to_court, image, players[(players.frame - seconds * fps).abs() <= 1])
+
+    marked = look(marked_at)
     if marked is None or marked.coverage >= SURE_COVERAGE:
         return marked
-    clearest, clear = marked_at, marked.coverage
+    clearest, best = marked_at, marked
     for share in OTHER_MOMENTS if path else ():
         seconds = share * camera_steady.probe(video)[1]
-        camera = look(seconds, searches=0)
+        camera = look(seconds)
         if camera is not None and camera.coverage >= SURE_COVERAGE:
             return camera
-        if camera is not None and camera.coverage > clear:
-            clearest, clear = seconds, camera.coverage
-    return max((look(seconds) for seconds in {marked_at, clearest}), key=lambda camera: camera.coverage)
+        if camera is not None and camera.coverage > best.coverage:
+            clearest, best = seconds, camera
+    found = court_finder.find_camera(_in_4k(picture(clearest)))
+    return found if found is not None and found.coverage > best.coverage + BETTER else best
 
 
 def _scaled(df, cols, s):

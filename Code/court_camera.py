@@ -82,8 +82,8 @@ def _H_full(H, size):
     return np.diag([s, s, 1.0]) @ np.asarray(H, float)
 
 
-def from_homography(H, size):
-    """Focal length and pose from the court plane alone (square pixels, centred principal point)."""
+def from_homography(H, size, most=None):
+    """Focal length and pose from the court plane alone (square pixels, centred principal point). most: steps spent on it."""
     Hf = _H_full(H, size)
     T = np.array([[1, 0, -size[0] / 2], [0, 1, -size[1] / 2], [0, 0, 1.0]])
     G = T @ Hf
@@ -111,7 +111,8 @@ def from_homography(H, size):
     U, _, Vt = np.linalg.svd(np.stack([r1, r2, np.cross(r1, r2)], 1))
     R = U @ np.diag([1, 1, np.linalg.det(U @ Vt)]) @ Vt
     p0 = np.r_[f, cv2.Rodrigues(R)[0].ravel(), t]
-    sol = least_squares(res, p0, x_scale=[100, .05, .05, .05, 50, 50, 50], loss="soft_l1", f_scale=3)
+    sol = least_squares(res, p0, x_scale=[100, .05, .05, .05, 50, 50, 50], loss="soft_l1", f_scale=3,
+                        max_nfev=most)
     cam = Camera(sol.x[0], sol.x[1:4], sol.x[4:7], 0, 0, size)
     cam.rms_h = float(np.sqrt(np.mean(res(sol.x) ** 2) * 2))
     return cam
@@ -234,7 +235,7 @@ def overlay(cam, image):
     return im
 
 
-# ---------------------------------------------------------------- search when the saved court is badly wrong
+# ---------------------------------------------------------------- how well a court explains the picture
 def _ridge_map(gray):
     top = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 15)))
     return cv2.distanceTransform((top < 22).astype(np.uint8), cv2.DIST_L2, 3)
@@ -247,89 +248,48 @@ def _net_map(gray):
     return cv2.distanceTransform(1 - m, cv2.DIST_L2, 3)
 
 
-def search(cam0, image, starts=250, keep=8, seed=0):
-    """Global search: many plausible phone placements, scored by how well lines and tape land on bright stripes."""
+def possible(cam):
+    """Could somebody have put it there: behind the near baseline, on a stand, a fence, a pole or a tribune.
+    A court shrunk to a dot on one bright pixel fits perfectly too, from kilometres away."""
+    x, y, z = cam.pos
+    return -6000 < x < 100 and abs(y - 411.5) < 2500 and 30 < z < 2500
+
+
+def stripes(image):
+    """How far every pixel is from the nearest bright line, and from the nearest bright level stripe (the tape)."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    DL, DN = _ridge_map(gray).astype(np.float32), _net_map(gray).astype(np.float32)
+    return _ridge_map(gray), _net_map(gray)
+
+
+def _on_stripe(cam, distance, P, within):
+    """For the points in the picture: is there a stripe?"""
+    px, z = cam.project(P)
+    ok = (z > 50) & (px[:, 0] > 1) & (px[:, 0] < cam.size[0] - 2) & (px[:, 1] > 1) & (px[:, 1] < cam.size[1] - 2)
+    q = px[ok].astype(int)
+    return distance[q[:, 1], q[:, 0]] < within
+
+
+def coverage(cam, found, within=3):
+    """Share of the model court and tape that lies on a bright stripe (both matter: a wrong fit misses one). found: stripes()"""
     curves = _curves()
-    PL = np.concatenate([P[::2] for k, P in curves if k == "line"])
-    PN = curves[-1][1][::2].copy()
-    W, Hh = cam0.size
-
-    def look(D, P, cam, trunc):
-        px, z = cam.project(P)
-        v = np.full(len(P), float(trunc))
-        ok = (z > 50) & (px[:, 0] > 1) & (px[:, 0] < W - 2) & (px[:, 1] > 1) & (px[:, 1] < Hh - 2)
-        if ok.any():
-            m = px[ok].astype(np.float32)
-            v[ok] = np.minimum(cv2.remap(D, m[:, :1].copy(), m[:, 1:].copy(), cv2.INTER_LINEAR).ravel(), trunc)
-        return v
-
-    def res(p, trunc):
-        c = Camera(p[0], p[1:4], p[4:7], p[7], p[8], cam0.size)
-        return np.r_[look(DL, PL, c, trunc), 2.0 * look(DN, PN, c, trunc), p[7] * 100, p[8] * 300]
-
-    def make(f, X, Y, Z, u, v):
-        """Camera at (X,Y,Z), no roll, with court point (0,411) at pixel (u,v)."""
-        d = np.array([X * -1.0, 411.5 - Y, -Z])          # court frame
-        d = np.array([d[0], d[1], -d[2]]) / np.linalg.norm(d)      # cv frame (Z down)
-        yaw = np.arctan2(d[1], d[0]) - np.arctan2((u - W / 2) / f, 1)
-        pitch = np.arctan2(d[2], np.hypot(d[0], d[1])) - np.arctan2((v - Hh / 2) / f, 1)
-        fwd = np.array([np.cos(pitch) * np.cos(yaw), np.cos(pitch) * np.sin(yaw), np.sin(pitch)])
-        right = np.array([-np.sin(yaw), np.cos(yaw), 0])
-        down = np.cross(fwd, right)
-        R = np.stack([right, down, fwd])
-        C = np.array([X, Y, -Z], float)
-        return Camera(f, cv2.Rodrigues(R)[0], -R @ C, 0, 0, cam0.size)
-
-    rng = np.random.default_rng(seed)
-    mid = cam0.project([[0, 411.5, 0]])[0][0]
-    cands = [cam0]
-    for _ in range(starts * 20):
-        cands.append(make(W * rng.uniform(0.3, 0.75), -rng.uniform(250, 900), 411.5 + rng.uniform(-250, 250),
-                          rng.uniform(130, 350), mid[0] + rng.normal(0, 60), mid[1] + rng.normal(0, 40)))
-    score = [res(c.params(), 40).mean() for c in cands]
-    best = [cands[i] for i in np.argsort(score)[:starts // 5]] + [cam0]
-    out = []
-    for trunc, n in ((40, len(best)), (16, keep), (6, 3)):
-        sols = []
-        for c in best[:n] if trunc == 40 else [c for _, c in out[:n]]:
-            s = least_squares(res, c.params(), args=(trunc,), loss="soft_l1", f_scale=trunc / 4, max_nfev=60,
-                              x_scale=[100, .03, .03, .03, 30, 30, 30, .02, .01], diff_step=1e-6)
-            c = Camera(s.x[0], s.x[1:4], s.x[4:7], s.x[7], s.x[8], cam0.size)
-            sols.append((res(c.params(), 8)[:-2].mean(), c))
-        out = sorted(sols, key=lambda t: t[0])
-    return out[0][1]
+    lines, tape = np.concatenate([P for k, P in curves if k == "line"]), curves[-1][1]
+    return (0.6 * float(_on_stripe(cam, found[0], lines, within).sum()) / len(lines)
+            + 0.4 * float(_on_stripe(cam, found[1], tape, within).sum()) / len(tape))
 
 
-def coverage(cam, image):
-    """Share of the model court and tape that lies on a bright stripe (both matter: a wrong fit misses one)."""
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    out = []
-    curves = _curves()
-    for D, P in ((_ridge_map(gray), np.concatenate([P for k, P in curves if k == "line"])),
-                 (_net_map(gray), curves[-1][1])):
-        px, z = cam.project(P)
-        ok = (z > 50) & (px[:, 0] > 1) & (px[:, 0] < cam.size[0] - 2) & (px[:, 1] > 1) & (px[:, 1] < cam.size[1] - 2)
-        q = px[ok].astype(int)
-        out.append(float((D[q[:, 1], q[:, 0]] < 3).sum()) / len(P))
-    return 0.6 * out[0] + 0.4 * out[1]
+def sidelines_go_on(cam, found, within=3):
+    """Share of the ground behind the near baseline, in line with the sidelines, that lies on a bright stripe.
+    A court's lines end at its baseline: where they go on, a service line was taken for the baseline."""
+    X, Y = np.meshgrid(np.arange(-500, -50, 10.0), (-137.0, 0.0, 823.0, 960.0))
+    on = _on_stripe(cam, found[0], np.c_[X.ravel(), Y.ravel(), np.zeros(X.size)], within)
+    return float(on.mean()) if len(on) >= 20 else 0.0
 
 
-def calibrate(H, size, image=None, mask=(), searches=3):
-    """Camera from the saved court, sharpened on the picture when one is given. cam.coverage says how well it fits.
-    searches: how often to look for it all over again (10 s each) while it doesn't fit well."""
+def calibrate(H, size, image=None, mask=()):
+    """Camera from the saved court, sharpened on the picture when one is given. cam.coverage says how well it fits."""
     cam = from_homography(H, size)
     cam.stats, cam.coverage = {}, None
-    if image is None:
-        return cam
-    best = refine(cam, image, mask)
-    best.coverage = coverage(best, image)
-    for seed in range(searches):
-        if best.coverage > 0.8:
-            break
-        alt = refine(search(cam, image, seed=seed), image, mask)
-        alt.coverage = coverage(alt, image)
-        if alt.coverage > best.coverage:
-            best = alt
-    return best
+    if image is not None:
+        cam = refine(cam, image, mask)
+        cam.coverage = coverage(cam, stripes(image))
+    return cam

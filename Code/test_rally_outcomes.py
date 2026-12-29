@@ -86,5 +86,11 @@ if __name__ == "__main__":
             ev(1, 45, "bounce", None, -80, 390, False)]
     check("serve long on first landing is still a fault", bool(outcomes(rows).loc[1, "serve_fault"]))
 
+    # nobody recognised as near or far serves, and no play at all: the tables stay whole
+    o = ro.rally_outcomes(pd.DataFrame([ev(1, 0, "hit", "track_8", 2500, 400), ev(1, 40, "hit", "track_9", 300, 400)]))
+    check("no known server leaves an empty serve table", list(ro.serve_attempts(o).attempt) == [])
+    o = ro.rally_outcomes(pd.DataFrame(columns=list(ev(1, 0, "hit"))))
+    check("no play leaves an empty outcome table", not len(o) and "rally_id" in o and list(ro.serve_attempts(o).attempt) == [])
+
     print("\nAll rally-outcome checks passed." if not FAILED else f"\n{len(FAILED)} check(s) FAILED")
     sys.exit(1 if FAILED else 0)
