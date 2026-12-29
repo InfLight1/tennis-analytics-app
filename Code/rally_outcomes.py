@@ -6,6 +6,7 @@ rally_outcomes.py
 import pandas as pd
 import numpy as np
 
+import call_certainty
 import config
 import point_rules
 import score_reader
@@ -338,6 +339,7 @@ def as_seen(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
         out = drop_between_point_feeds(out)
     if "formation" in events_df and len(out):
         out = score_reader.add_readings(events_df, point_rules.decide(events_df, out, fps), end_swaps, fps)
+        out = call_certainty.add(events_df, out, fps)
     return out
 
 

@@ -190,6 +190,17 @@ class Score(unittest.TestCase):
         self.assertEqual((fixed.reason == "between_points").sum(), 1)
         self.assertEqual((fixed.winner.drop(9) == "near").tolist(), [p["near_won"] for p in points])
 
+    def test_a_video_that_never_shows_the_line_ups(self):
+        """Not seeing a line-up says something only in a video that shows them: nothing here is taken for balls hit between points."""
+        ev = pd.DataFrame([dict(rally_id=r, frame=r * 900, event_type="hit", player_side="near", table_y=600.0, formation=0 if r < shown else -1,
+                                cut_before=False, formation_deuce=True) for shown in (1, 8) for r in range(10)])
+        out = pd.DataFrame(dict(rally_id=range(10), point=range(10), n_hits=3, server="near", start_frame=np.arange(10) * 900,
+                                end_frame=np.arange(10) * 900 + 90))
+        hidden, usual = (score_reader.add_readings(e, out) for e in (ev[:10], ev[10:]))
+        self.assertEqual(hidden.doubt[1:].tolist(), [score_reader.EXTRA] * 9)
+        self.assertEqual(hidden.lined_up.tolist(), [True] + [None] * 9)
+        self.assertEqual(usual.doubt[8:].tolist(), [score_reader.DOUBT_NO_LINE_UP] * 2)
+
     def test_a_serve_played_on_although_it_was_out(self):
         """The same player lines up on the same side again: the first serve was a fault. After a long rally it was a point."""
         ev = pd.DataFrame([dict(rally_id=r, frame=f, event_type=e, player_side=s, table_x=x, table_y=y, formation=r, cut_before=False,

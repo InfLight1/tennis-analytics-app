@@ -43,6 +43,7 @@ SET_OVER = 0.10                       # a set may end after an odd number of gam
 START_LOOSE, LOOSE_OUT = 0.1, 0.05    # the video starts with a stretch without games; it is over after this point
 SAME_SPOT, SAME_ENDS = 0.8, 0.97      # the next practice serve comes from the same spot; the players stay at their ends
 LINED_UP, LINED_UP_HITTING = 0.75, 0.1    # somebody is seen lining up to serve: before a point; while just hitting
+LINE_UPS_SHOW = 0.5                   # ... if this video shows it before so many of its points; else not seeing it says nothing
 START_AT_LOVE = 0.7                   # a video that starts in play starts with a new game
 TIEBREAK = 0.03                       # a tiebreak follows this game (after 6-6, or instead of a last set)
 TIEBREAK_OVER = 0.15                  # ... and is over after this point, from the 7th on
@@ -273,18 +274,19 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
     info = events.groupby("rally_id")[["formation", "cut_before"]].first()
     points = [(p, rows, info.loc[rows.rally_id]) for p, rows in out[out.point >= 0].sort_values("start_frame").groupby("point")]
     rest, doubt, lined_up = {}, {}, {p: (seen.formation >= 0).any() for p, _, seen in points}
+    shows = np.mean(list(lined_up.values())) >= LINE_UPS_SHOW if points else True
     for k, (point, rows, seen) in enumerate(points):
         start = rows.start_frame.iloc[0]
         rest[point] = np.nan if seen.cut_before.iloc[0] or not k else (start - points[k - 1][1].end_frame.iloc[-1]) / fps
         doubt[point] = max(EXTRA, DOUBT_NO_REST if rest[point] < NO_REST else 0,
-                           0 if lined_up[point] else DOUBT_NO_LINE_UP)
+                           0 if lined_up[point] or not shows else DOUBT_NO_LINE_UP)
     for (a, rows, _), (b, after, _) in zip(points, points[1:]):
         if rest[b] <= SOON_S and rows.n_hits.iloc[-1] <= PLAYED_ON and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
                 and deuce.get(a) == deuce.get(b):
             doubt[a] = max(doubt[a], DOUBT_FAULT if serve_out(events, rows.rally_id.iloc[-1]) else DOUBT_LET)
             doubt[b] = EXTRA
     out = out.assign(deuce=[deuce.get(p) for p in out.point], rest=[rest.get(p, np.nan) for p in out.point],
-                     doubt=[doubt.get(p, EXTRA) for p in out.point], lined_up=[lined_up.get(p) for p in out.point])
+                     doubt=[doubt.get(p, EXTRA) for p in out.point], lined_up=[lined_up.get(p) or (False if shows else None) for p in out.point])
     if end_swaps is not None:
         out["swapped"] = [bool(end_swaps.get(int(r), False)) for r in out.rally_id]
     return out
@@ -310,11 +312,12 @@ def correct(out):
     if len(decided) < MIN_POINTS:
         return out
     known = lambda v: None if v is None or pd.isna(v) else bool(v)
+    sure = lambda r: r.certainty if pd.notna(getattr(r, "certainty", np.nan)) else UNSURE if r.unsure else SURE
     edge = SERVING_TEAM if config.MATCH_TYPE == "doubles" else 0.5
     readings = [dict(edge=edge, near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
                      lined_up=known(getattr(r, "lined_up", None)),
-                     sure=PLAYERS_CALL if manual[r.Index] else UNSURE if r.unsure else SURE,
+                     sure=PLAYERS_CALL if manual[r.Index] else sure(r),
                      doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), rest=getattr(r, "rest", np.nan))
                 for r in decided.itertuples()]
     found, how = read(readings)

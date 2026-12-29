@@ -48,7 +48,7 @@ KINDS = {
     "nobody_plays": ("XQ0P5aH3Kes", 1, 60, "loop=1500:1:0", [*H264, *AAC], "mp4"),
     "phone_up_late": ("YI9KjALM9q8", 100, 150, None, [*H264, *AAC], "late"),
     "empty_court": ("AausIZwctbQ", 0, 15, "loop=2:360:0", [*H264, "-an"], "mp4"),
-    "fast_start_missing": ("5fTw6ytQS60", 30, 150, None, [*H264, *AAC, "-movflags", "-faststart"], "mp4"),
+    "fast_start_missing": ("5fTw6ytQS60", 60, 150, None, [*H264, *AAC, "-movflags", "-faststart"], "mp4"),
     "matroska": ("JjTnY3O61Jw", 30, 150, None, [*H264, *AAC], "mkv"),
     "web_recorder_android": ("Zi5lvqmDCoM_s1", 30, 150, None, ["-c:v", "libvpx", "-b:v", "8M", "-deadline", "realtime", "-cpu-used", "8", "-c:a", "libopus"], "webm"),
     "web_recorder_iphone": ("hjDXclS8FCo", 200, 150, None, [*H264, *AAC, "-movflags", "frag_keyframe+empty_moov+default_base_moof"], "recorded.mp4"),
