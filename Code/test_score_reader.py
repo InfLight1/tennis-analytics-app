@@ -174,7 +174,7 @@ class Score(unittest.TestCase):
         points = match()
         stray = dict(points[9], near_serves=not points[9]["near_serves"])
         out = seen(points[:9] + [stray] + points[9:])
-        out.loc[9, "doubt"] = score_reader.DOUBT_LONE_HIT
+        out.loc[9, "doubt"] = score_reader.DOUBT_NO_LINE_UP
         fixed = score_reader.correct(out)
         self.assertEqual(fixed.reason[9], "between_points")
         self.assertEqual((fixed.reason == "between_points").sum(), 1)

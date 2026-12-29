@@ -33,8 +33,8 @@ REST = dict(                          # how often each class comes ...
     start=(0.05, 0.35, 0.15, 0.45),              # before the first point of the match
     missed=(0.02, 0.33, 0.25, 0.40))             # around a point the app never saw
 NO_REST = 8.0                         # s: play this soon after a point is often a ball knocked back
-DOUBT_NO_REST, DOUBT_LONE_HIT, DOUBT_NO_LINE_UP = 0.3, 0.4, 0.1        # how often such a piece is no point, instead of EXTRA:
-                                      # soon after the last one; one hit, or more, and nobody lined up to serve
+DOUBT_NO_REST, DOUBT_NO_LINE_UP = 0.3, 0.4        # how often such a piece is no point, instead of EXTRA:
+                                      # soon after the last one; nobody lined up to serve
 DOUBT_FAULT, DOUBT_LET = 0.5, 0.2     # soon the same player lines up on the same side again: this serve landed out, or was a let
 SOON_S = 17.0                         # soon: within this many seconds
 PLAYED_ON = 4                         # ... unless there were more hits than this: then it was a point (18 of 18 on the tuning matches)
@@ -275,7 +275,7 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
         start = rows.start_frame.iloc[0]
         rest[point] = np.nan if seen.cut_before.iloc[0] or not k else (start - points[k - 1][1].end_frame.iloc[-1]) / fps
         doubt[point] = max(EXTRA, DOUBT_NO_REST if rest[point] < NO_REST else 0,
-                           0 if lined_up[point] else DOUBT_LONE_HIT if rows.n_hits.sum() == 1 else DOUBT_NO_LINE_UP)
+                           0 if lined_up[point] else DOUBT_NO_LINE_UP)
     for (a, rows, _), (b, after, _) in zip(points, points[1:]):
         if rest[b] <= SOON_S and rows.n_hits.iloc[-1] <= PLAYED_ON and lined_up[b] and rows.server.iloc[-1] == after.server.iloc[-1] \
                 and deuce.get(a) == deuce.get(b):
