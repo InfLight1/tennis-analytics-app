@@ -9,11 +9,14 @@ A point the app missed and a rally that was no point both cost something but are
 serves and ends, but anybody can win its points, so their winners stay as they were read. Before a match players practise
 serves, again and again from one spot, and hit up: those are no points. When no games fit (a drill, points to 21), only who
 served is corrected, and the winners stay as they were read.
+
+When the score was called out loud before the serves (score_calls), that counts too, if it fits the course of the match.
 """
 import numpy as np
 import pandas as pd
 
 import config
+import score_calls
 from point_rules import NOT_SEEN
 
 SERVICE_BOX, SINGLES_LINE, CLEARLY_OUT = 640.0, 0.0, 15.0           # cm; the court map is the singles court
@@ -47,6 +50,8 @@ LINE_UPS_SHOW = 0.5                   # ... if this video shows it before so man
 START_AT_LOVE = 0.7                   # a video that starts in play starts with a new game
 TIEBREAK = 0.03                       # a tiebreak follows this game (after 6-6, or instead of a last set)
 TIEBREAK_OVER = 0.15                  # ... and is over after this point, from the 7th on
+HEARD = 5.0                           # the called scores count when the match fits so much better (log) with them: 12 or more on
+                                      # eight tuning matches where they are called, at most 0.5 on eight others or mixed up
 SERVES_ON, OTHER_SIDE = 0.75, 0.7     # without games: the same player serves the next point too, from the other side
 
 
@@ -156,6 +161,11 @@ def _likelihoods(board, r):
     if r.get("lined_up") is not None:
         hitting, point = (LINED_UP_HITTING, LINED_UP) if r["lined_up"] else (1 - LINED_UP_HITTING, 1 - LINED_UP)
         fit *= np.where(board.hitting, hitting / point, 1.0)
+    called = np.ones(n)                                          # in a tiebreak and before the match nothing is expected
+    if r.get("heard") and hasattr(board, "scores"):
+        for i, (_, _, odd, score) in enumerate(board.states):
+            if odd is not None:
+                called[i] = r["heard"].get(score, 1.0)           # at love-all nobody says anything either
     out = []
     for server_won in (True, False):
         if r["near_won"] is None:
@@ -168,7 +178,7 @@ def _likelihoods(board, r):
         edge = r.get("edge", 0.5)
         out.append(fit * won * (edge if server_won else 1 - edge))
     known = sum(r[k] is not None for k in ("near_serves", "deuce", "swapped", "near_won"))
-    return out[0], out[1], np.full(n, 0.5 ** known)
+    return out[0] * called, out[1] * called, np.full(n, 0.5 ** known) * called
 
 
 def _follow(board, readings):
@@ -243,8 +253,18 @@ _BOARDS = {}
 
 def read(readings):
     """readings: one dict per point in order, near_serves / deuce / swapped / near_won each True, False or None, and sure =
-    how likely near_won is right; edge, if not 0.5: the share of points the serving side wins. -> (one dict per reading: the
-    chance that the near player won, that it was no point, ..., the format of play that fits best)"""
+    how likely near_won is right; edge, if not 0.5: the share of points the serving side wins; heard: score_calls.fits.
+    -> (one dict per reading: the chance that the near player won, that it was no point, ..., the format of play that fits best)"""
+    seen = _best([dict(r, heard=None) for r in readings])
+    if any(r.get("heard") for r in readings):
+        heard = _best(readings)
+        print(f"[score] called scores fit the match by {heard[0] - seen[0]:.1f}{'' if heard[0] - seen[0] > HEARD else ': left out'}")
+        if heard[0] - seen[0] > HEARD:
+            seen = heard
+    return seen[1:]
+
+
+def _best(readings):
     best = None
     for how in FORMATS:
         k = tuple(how)
@@ -254,14 +274,14 @@ def read(readings):
         total -= sum(UNUSUAL[x] for x in how)
         if best is None or total > best[0]:
             best = (total, out, how)
-    return best[1], best[2]
+    return best
 
 
 def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
     """More columns for the outcome rows of point_rules.decide, the same for all pieces of a point: 'deuce', served from
     the deuce side; 'swapped', the players' ends by their outfits (end_swaps); 'rest', seconds since the point before (nan
     across a cut in the video); 'doubt', how often play that looks like this is no point; 'lined_up', somebody was seen
-    lining up to serve."""
+    lining up to serve; 'heard', the score called before it."""
     hits = events[events.event_type == "hit"].sort_values("frame").drop_duplicates("rally_id").set_index("rally_id")
     deuce = {}
     for point, rows in out[out.point >= 0].groupby("point"):
@@ -287,6 +307,14 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
             doubt[b] = EXTRA
     out = out.assign(deuce=[deuce.get(p) for p in out.point], rest=[rest.get(p, np.nan) for p in out.point],
                      doubt=[doubt.get(p, EXTRA) for p in out.point], lined_up=[lined_up.get(p) or (False if shows else None) for p in out.point])
+    if "heard" in events:
+        said, told, before = events.groupby("rally_id").heard.first(), {}, -1
+        starts = events.groupby("rally_id").frame.min()
+        for point, rows, _ in points:
+            first = starts[rows.rally_id.iloc[0]]
+            told[point] = score_calls.together(said[(starts > before) & (starts <= first)])
+            before = starts[rows.rally_id.iloc[-1]]
+        out["heard"] = [told.get(p) for p in out.point]
     if end_swaps is not None:
         out["swapped"] = [bool(end_swaps.get(int(r), False)) for r in out.rally_id]
     return out
@@ -316,7 +344,7 @@ def correct(out):
     edge = SERVING_TEAM if config.MATCH_TYPE == "doubles" else 0.5
     readings = [dict(edge=edge, near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
                      swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
-                     lined_up=known(getattr(r, "lined_up", None)),
+                     lined_up=known(getattr(r, "lined_up", None)), heard=score_calls.fits(getattr(r, "heard", None)),
                      sure=PLAYERS_CALL if manual[r.Index] else sure(r),
                      doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), rest=getattr(r, "rest", np.nan))
                 for r in decided.itertuples()]

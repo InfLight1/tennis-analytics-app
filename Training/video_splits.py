@@ -12,12 +12,13 @@ EXAM_LIGHT = {"b0zYvD-8PjY": "day",                            # a vlog (camera 
               "6yZtZLDnrpA": "indoor",                         # 4K indoor mixed doubles, scoreboard; points 1-91 used for tuning,
                                                                # 92-182 scored once (Dec 22)
               "Zi5lvqmDCoM": "day",
-              "5fTw6ytQS60": "day", "7xlUkHCd-gU": "day", "bls_gnuo6bQ": "indoor", "Nt-0qipdSfk": "indoor"}   # doubles
+              "5fTw6ytQS60": "day", "7xlUkHCd-gU": "day", "aICPp4iQeTY": "day", "bls_gnuo6bQ": "indoor", "Nt-0qipdSfk": "indoor"}   # doubles
 # Point winners read from the on-screen scoreboard (no hand labels): Training/scoreboard_truth.py
 SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "dev", "mAZ0_2fYReU_s3": "dev",
               "YCRwTk-vIWs": "exam", "6yZtZLDnrpA": "exam",
               "lTyVR5LnRr8": "dev", "JjTnY3O61Jw": "dev", "y5mLcMDKhA": "dev",      # doubles, split fixed before any scoring
               "5fTw6ytQS60": "exam", "7xlUkHCd-gU": "exam", "bls_gnuo6bQ": "exam", "Nt-0qipdSfk": "exam",
+              "aICPp4iQeTY": "exam",                                # doubles, board kept by a person, added Dec 29
               "VmAJb-1wqdE": "dev", "Zi5lvqmDCoM_s1": "exam",  # VmAJb: scored once Dec 22, then used for tuning
               # ball training videos that show a score: fine for tuning the point rules, not for judging a ball model
               "hjDXclS8FCo": "dev", "mqlqrA7Vk7Q": "dev", "XD7pOGqj5AI": "dev",    # day singles, night singles, day doubles

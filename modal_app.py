@@ -5,6 +5,7 @@ Pages and API: web_app. A match goes through run_full_job_remote:
   to_pipeline_fps_remote   the video at 30 pictures a second
   detect_chunk_remote      ball and player boxes, in parallel GPU pieces (detection.py)
   camera_path_remote       how the phone moved after the court was marked (camera_steady.py)
+  hear_score_remote        the score being called between points (score_calls.py), on a GPU
   merge_detection_remote   the pieces put together
   run_cpu_pipeline_remote  hits, bounces, points and winners (point_finder.py), then the report and the tips.
                            A court the 3D step can't read uses the older 2D one (analysis.py).
@@ -16,6 +17,7 @@ status.json there says how far a match is; the pages ask for it.
 Setup: put the models on the volume once, then deploy.
   modal volume put tennis-perf-storage <weights>/best.pt models/tennis_ball_motion.pt
   modal volume put tennis-perf-storage Code/yolo26s.pt models/yolo26s.pt
+  modal volume put tennis-perf-storage Models/whisper_turbo.pt models/whisper_turbo.pt      (Training/pack_whisper.py)
   modal deploy modal_app.py
 """
 
@@ -80,7 +82,7 @@ gpu_image = (
     modal.Image.from_registry(
         "nvidia/cuda:12.8.0-cudnn-runtime-ubuntu22.04", add_python="3.12"
     )
-    .apt_install("libgl1", "libglib2.0-0")
+    .apt_install("libgl1", "libglib2.0-0", "ffmpeg")            # ffmpeg: the sound, for score_calls
     .pip_install(
         "numpy==2.4.6",
         "pandas==3.0.4",
@@ -115,6 +117,7 @@ EXAMPLE_JOB_ID = "76a383379d90"   # showcase match; its report is public (no pas
 TEST_EXAMPLE_JOB_ID = "e0e0e0e0e0e0"
 JOBS_DIR = f"{VOLUME_PATH}/jobs"
 MODELS_DIR = f"{VOLUME_PATH}/models"
+WHISPER_NAME = "whisper_turbo.pt"
 
 
 def _job_paths(job_id: str) -> dict:
@@ -126,6 +129,7 @@ def _job_paths(job_id: str) -> dict:
         "birdeye_check_path": f"{d}/birdeye_check.jpg",
         "even_path": f"{d}/input/even",           # there once the pictures of the video are evenly spaced (to_pipeline_fps_remote)
         "camera_path": f"{d}/camera_path.json",   # how the phone moved after the court was marked (camera_steady.py)
+        "heard_path": f"{d}/score_calls.csv",     # how likely each score was called, every 2.5 s (score_calls.py)
         "raw_csv_path": f"{d}/raw_detection.csv",
         # NEW -- post-stitch ball candidate dump (every point considered,
         # with its depth-adjusted threshold and accept/reject decision),
@@ -278,6 +282,25 @@ def camera_path_remote(job_id: str) -> int:
     return sum(pose is None for pose in poses)
 
 
+@app.function(image=gpu_image, gpu=DETECTION_GPU, cpu=2.0, volumes={VOLUME_PATH: volume}, timeout=1800)
+def hear_score_remote(job_id: str) -> int:
+    """Listen for the score being called between points. Runs beside detection."""
+    import sys
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import score_calls
+
+    volume.reload()
+    p, weights = _job_paths(job_id), f"{MODELS_DIR}/{WHISPER_NAME}"
+    if not os.path.exists(weights):
+        print("no speech model on the volume: the score is not listened for")
+        return 0
+    heard = score_calls.listen(p["video_path"], weights)
+    heard.to_csv(p["heard_path"], index=False)
+    volume.commit()
+    return len(heard)
+
+
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, timeout=3600, retries=1)  # 50-60 min videos: linker over the whole video
 def merge_detection_remote(job_id: str, n_chunks: int, total_frames: int) -> dict:
     import sys
@@ -341,12 +364,13 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
     print(f"[job {job_id}] {total} frames -> {len(chunks)} chunks of {chunk_frames} on {DETECTION_GPU}")
 
     t0 = time.time()
-    # a rerun must not pick up an old camera path or boxes from an old, different split into chunks
-    for old in [p["camera_path"], *glob.glob(f"{p['job_dir']}/chunks/*.csv")]:
+    # a rerun must not pick up an old camera path, old sound or boxes from an old, different split into chunks
+    for old in [p["camera_path"], p["heard_path"], *glob.glob(f"{p['job_dir']}/chunks/*.csv")]:
         if os.path.exists(old):
             os.remove(old)
     volume.commit()
     camera = camera_path_remote.spawn(job_id)
+    listening = hear_score_remote.spawn(job_id)        # before the chunks, so it gets a GPU at once
     stats = list(detect_chunk_remote.starmap(
         [(job_id, ball_model_name, player_model_name, s, e, i) for i, (s, e) in enumerate(chunks)]
     ))
@@ -356,6 +380,10 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
     except Exception as e:   # the report still works, as long as the phone stayed still
         print(f"[job {job_id}] camera path failed, assuming a still phone: {e}")
         camera_lost = None
+    try:
+        listening.get()
+    except Exception as e:   # the sound only helps
+        print(f"[job {job_id}] couldn't listen for the score: {e!r}")
     merged = merge_detection_remote.remote(job_id, len(chunks), total)
     summary = {"frames": total, "chunks": len(chunks), "gpu": DETECTION_GPU,
                "detect_wall_seconds": round(t_detect, 1), "camera_looks_lost": camera_lost,
@@ -498,6 +526,9 @@ def run_cpu_pipeline_remote(job_id: str):
                                              camera_steady.load_path(p["camera_path"]), _marked_moment(p),
                                              workers=32,              # cpu=16 is 32 threads
                                              doubles=config.MATCH_TYPE == "doubles")
+                if events_3d is not None and os.path.exists(p["heard_path"]):
+                    import score_calls
+                    events_3d = score_calls.add(events_3d, pd.read_csv(p["heard_path"]), video_fps)
         except Exception as e:
             print(f"[job {job_id}] 3D step failed, using the older one: {e!r}")
 

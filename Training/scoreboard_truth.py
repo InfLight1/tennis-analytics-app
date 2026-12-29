@@ -51,6 +51,8 @@ COLUMNS = {"XD7pOGqj5AI": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318,
                                sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
            "JReOUveKesY": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318, 342), panel=(60, 85, 400, 560), points=(350, 390, "dark"),
                                sets=((428, 470, "light"), (488, 530, "light"), (546, 560, "light")), tall=(13, 34)),
+           "aICPp4iQeTY": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318, 342), panel=(110, 130, 400, 480), points=(350, 390, "white"),
+                               sets=((428, 470, "white"), (488, 530, "white")), tall=(13, 34), dot_is="green"),
            "mqlqrA7Vk7Q": dict(font="tq", rows=((65, 142), (149, 222)), dot=(70, 104), panel=(85, 100, 488, 562), points=(572, 672, "white"),
                                sets=((360, 420, "light"), (424, 482, "light"), (490, 560, "white")), tall=(34, 64))}
 KP_SPORT = dict(font="kp", rows=((942, 991), (998, 1047)), dot=(183, 217), panel=(65, 95, 400, 520), points=(643, 692, "dark"),
@@ -204,13 +206,14 @@ def read_column_row(img, hsv, board, row, tpl, unknown):
         return None
     high = img.max(axis=2)
     masks = {"white": img.min(axis=2) > 170, "light": high > 130, "dark": high < 130,
+             "green": (hsv[..., 0] > 50) & (hsv[..., 0] < 70) & (high > 200),
              "lime": (hsv[..., 0] > 28) & (hsv[..., 0] < 50) & (hsv[..., 1] > 110) & (high > 130)}
     on_board = lambda c: (panel | (high < 90))[:, c[0]:c[1]].mean() > 0.3
     read = lambda c: digits_in(masks[c[2]][:, c[0]:c[1]], board["tall"], tpl, unknown)
     sets, points = [read(c) if on_board(c) else [] for c in board["sets"]], read(board["points"])
     if None in sets or not points or not any(sets):
         return None
-    dot = masks["light"][8:-8, board["dot"][0]:board["dot"][1]].mean() > 0.1
+    dot = masks[board.get("dot_is", "light")][8:-8, board["dot"][0]:board["dot"][1]].mean() > 0.1
     return ["".join(n) for n in sets if n], "".join(points).upper().replace("AD", "A"), bool(dot)
 
 

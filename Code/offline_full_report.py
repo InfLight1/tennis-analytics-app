@@ -37,6 +37,7 @@ def main():
     ap.add_argument("--fps", type=float, help="video frame rate: adds video times for each pattern")
     ap.add_argument("--camera", help="camera path (camera_steady.save_path): corrects for a bumped or swaying phone")
     ap.add_argument("--marked-at", type=float, default=0.0, help="second of --video the court was marked on")
+    ap.add_argument("--whisper", help="Whisper's weights (Training/pack_whisper.py): listen for the score being called")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     a = ap.parse_args()
 
@@ -69,6 +70,9 @@ def main():
         events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers,
                                   doubles=a.match_type == "doubles")
     if events is not None:
+        if a.whisper:
+            import score_calls
+            events = score_calls.add(events, score_calls.listen(a.video, a.whisper), fps)
         events.to_csv(P["events"], index=False)
         classified = resolved = shot_type.classify_shot_types(events)
     else:                                # no usable camera: the older 2D step
