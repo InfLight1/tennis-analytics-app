@@ -20,6 +20,8 @@ import cv2
 import numpy as np
 import pandas as pd
 
+import video_splits
+
 ROOT = Path(__file__).resolve().parent.parent
 TPL = ROOT / "Training" / "scoreboard_templates"
 OUT = ROOT / "Training" / "score_truth"
@@ -57,8 +59,7 @@ COLUMNS = {"XD7pOGqj5AI": dict(font="gd", rows=((52, 99), (102, 149)), dot=(318,
                                sets=((360, 420, "light"), (424, 482, "light"), (490, 560, "white")), tall=(34, 64))}
 KP_SPORT = dict(font="kp", rows=((942, 991), (998, 1047)), dot=(183, 217), panel=(65, 95, 400, 520), points=(643, 692, "dark"),
                 sets=((525, 559, "lime"), (562, 597, "lime"), (600, 634, "lime")), tall=(17, 34))      # uncut clay matches
-UNCUT = {vid: KP_SPORT for vid in ("XQ0P5aH3Kes", "ZXs7vniJpKI", "swv1gRRUvMQ", "585n41Iksh0", "Xb0Y4lmUQIk", "TCiGekz3NIA",
-                                   "vYhlvjCenpM", "zTlspiz7vRg", "vwCpyqR7FtY")}
+UNCUT = {vid: KP_SPORT for vid in video_splits.UNCUT}
 COLUMNS |= UNCUT
 SETTLE_S = 8.0                     # somebody types these scores in: the shorter one stood, the likelier it was half typed
 CLIP_TAIL_S = 2.0                  # its score changes this long before each point's clip ends

@@ -26,7 +26,9 @@ SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "
               "lUI09mQGEdA": "dev", "5lNqTW9qFqs": "dev", "JReOUveKesY": "dev"}    # doubles, the same
 # Uncut matches with the rests, ball pick-ups and walking left in (Training/uncut_videos), split fixed before any scoring (Dec 27):
 UNCUT = {"XQ0P5aH3Kes": "dev", "swv1gRRUvMQ": "dev", "ZXs7vniJpKI": "dev", "Xb0Y4lmUQIk": "exam", "585n41Iksh0": "dev",  # singles
-         "TCiGekz3NIA": "dev", "vYhlvjCenpM": "dev", "zTlspiz7vRg": "exam", "vwCpyqR7FtY": "exam"}                       # doubles
+         "TCiGekz3NIA": "dev", "vYhlvjCenpM": "dev", "zTlspiz7vRg": "exam", "vwCpyqR7FtY": "exam",                       # doubles
+         "bgrEcxcKY9w": "exam", "mC3Bi_PkJp0": "exam", "UOIqirrhdAU": "exam", "hrkOeFn2WcA": "exam", "G591pjmYlV4": "exam",      # the fair test of Dec 29, singles
+         "f-p4e0gFAbc": "exam", "RjArlX0clok": "exam", "YSJCoAgrVcQ": "exam", "va15GyyLm7s": "exam", "VD2lGVUdaoA": "exam"}      # and doubles
 SCOREBOARD |= UNCUT
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT) + tuple(UNCUT)
 
