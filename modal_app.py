@@ -3,7 +3,7 @@ The Advantage AI server: web pages, uploads, accounts, and the match pipeline, o
 
 Pages and API: web_app. A match goes through run_full_job_remote:
   to_pipeline_fps_remote   the video at 30 pictures a second
-  detect_chunk_remote      ball and player boxes, in parallel GPU pieces (detection.py)
+  detect_chunk_remote      ball and player boxes and what the players look like, in parallel GPU pieces (detection.py)
   camera_path_remote       how the phone moved after the court was marked (camera_steady.py)
   hear_score_remote        the score being called between points (score_calls.py), on a GPU
   merge_detection_remote   the pieces put together
@@ -18,6 +18,7 @@ Setup: put the models on the volume once, then deploy.
   modal volume put tennis-perf-storage <weights>/best.pt models/tennis_ball_motion.pt
   modal volume put tennis-perf-storage Code/yolo26s.pt models/yolo26s.pt
   modal volume put tennis-perf-storage Models/whisper_turbo.pt models/whisper_turbo.pt      (Training/pack_whisper.py)
+  modal volume put tennis-perf-storage Models/dinov2_vits14.pt models/dinov2_vits14.pt      (player_looks.py)
   modal deploy modal_app.py
 """
 
@@ -118,6 +119,7 @@ TEST_EXAMPLE_JOB_ID = "e0e0e0e0e0e0"
 JOBS_DIR = f"{VOLUME_PATH}/jobs"
 MODELS_DIR = f"{VOLUME_PATH}/models"
 WHISPER_NAME = "whisper_turbo.pt"
+LOOKS_NAME = "dinov2_vits14.pt"
 
 
 def _job_paths(job_id: str) -> dict:
@@ -238,17 +240,21 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
     if "/root/Code" not in sys.path:
         sys.path.insert(0, "/root/Code")
     import detection
+    import numpy as np
 
     p = _job_paths(job_id)
+    looks_weights = f"{MODELS_DIR}/{LOOKS_NAME}"
+    if not os.path.exists(looks_weights):
+        print("no picture model on the volume: the players are not looked at")
+        looks_weights = None
     t0 = time.time()
     matrix = None
     if os.path.exists(p["matrix_path"]):   # used only when config.BALL_FAR_ZOOM is on
-        import numpy as np
         matrix = np.load(p["matrix_path"])
-    balls, players = detection.detect_chunk(
+    balls, players, looks = detection.detect_chunk(
         p["video_path"], f"{MODELS_DIR}/{ball_model_name}", f"{MODELS_DIR}/{player_model_name}",
         start_frame, end_frame, player_track_id_offset=chunk_idx * PLAYER_ID_OFFSET_PER_CHUNK,
-        matrix=matrix,
+        matrix=matrix, looks_weights=looks_weights,
     )
     seconds = time.time() - t0
     if write_output:
@@ -256,6 +262,8 @@ def detect_chunk_remote(job_id: str, ball_model_name: str, player_model_name: st
         os.makedirs(chunk_dir, exist_ok=True)
         pd.DataFrame(balls).to_csv(f"{chunk_dir}/ball_{chunk_idx:03d}.csv", index=False)
         pd.DataFrame(players).to_csv(f"{chunk_dir}/players_{chunk_idx:03d}.csv", index=False)
+        if looks:
+            np.savez_compressed(f"{chunk_dir}/looks_{chunk_idx:03d}.npz", **looks)
         volume.commit()
     return {"chunk": chunk_idx, "frames": end_frame - start_frame, "seconds": round(seconds, 1),
             "fps": round((end_frame - start_frame) / seconds, 2) if seconds else None}
@@ -365,7 +373,7 @@ def _run_detection_chunked(job_id: str, ball_model_name: str, player_model_name:
 
     t0 = time.time()
     # a rerun must not pick up an old camera path, old sound or boxes from an old, different split into chunks
-    for old in [p["camera_path"], p["heard_path"], *glob.glob(f"{p['job_dir']}/chunks/*.csv")]:
+    for old in [p["camera_path"], p["heard_path"], *glob.glob(f"{p['job_dir']}/chunks/*.*")]:
         if os.path.exists(old):
             os.remove(old)
     volume.commit()
@@ -465,6 +473,14 @@ def _raw_boxes(p: dict):
     return tables
 
 
+def _looks(p: dict):
+    """What the players look like, as the detection chunks saved it, or None."""
+    import glob
+    import numpy as np
+    parts = [np.load(path) for path in sorted(glob.glob(f"{p['job_dir']}/chunks/looks_*.npz"))]
+    return {k: np.concatenate([part[k] for part in parts]) for k in parts[0].files} if parts else None
+
+
 # cpu=16: the 3D ball flights are fitted in small batches on every core
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, memory=16384, timeout=3600, retries=1,  # 50-60 min videos need more than 30 min headroom and about 11 GB
               # ANTHROPIC_API_KEY for insights.py; created with
@@ -525,7 +541,7 @@ def run_cpu_pipeline_remote(job_id: str):
                 events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
                                              camera_steady.load_path(p["camera_path"]), _marked_moment(p),
                                              workers=32,              # cpu=16 is 32 threads
-                                             doubles=config.MATCH_TYPE == "doubles")
+                                             doubles=config.MATCH_TYPE == "doubles", looks=_looks(p))
                 if events_3d is not None and os.path.exists(p["heard_path"]):
                     import score_calls
                     events_3d = score_calls.add(events_3d, pd.read_csv(p["heard_path"]), video_fps)

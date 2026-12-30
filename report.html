@@ -1013,9 +1013,9 @@ function sureHtml(idp) {
     m.look_alike && `The app couldn't tell the ${m.type === "doubles" ? "teams" : "players"} apart by their clothes, so it used the score to work out who was at which end. Some points may be under the wrong name. Clearly different shirt colors help next time.`,
     c.score_heard > 0 && `The app heard the score being called before ${Number(c.score_heard)} point${c.score_heard === 1 ? "" : "s"} and checked the winners against it.`,
     c.score_heard != null && c.score_heard < found / 2 && `${c.score_heard ? "It hears the end with the phone best" : "The app didn't hear the score being called"}: if the player at the phone's end says it out loud before every point, more winners come out right.`,
-    m.type === "doubles" && "Each side represents a team. Doubles is less reliable than singles: on seven doubles matches the app was not tuned on, it named the right winner for 262 of 402 points (65%). Take this report as a rough guide.",
+    m.type === "doubles" && "Each side represents a team. Doubles is less reliable than singles: on seven doubles matches the app was not tuned on, it named the right winner for 307 of 397 points (77%). Take this report as a rough guide.",
     m.height && m.height < 2160 && "At this resolution the ball can disappear at the far end.",
-    "Ball tracking and point calls are below target on courts the app hasn't seen before. On four singles matches the app was not tuned on, it named the right winner for 231 of 313 points (74%). The clips under each fix show what it saw."
+    "Ball tracking and point calls are below target on courts the app hasn't seen before. On three singles matches the app was not tuned on, it named the right winner for 123 of 146 points (84%). The clips under each fix show what it saw."
   ].filter(Boolean);
   return `<section class="sec sure" id="${idp || `${current}-`}sure" aria-labelledby="${idp}sureH"><h2 id="${idp}sureH">How sure the app is</h2>
     <p>${found ? `A winner is recorded for <b class="num">${c.points_decided} of ${found}</b> possible points. The app may have missed points or made incorrect calls.` : "No points could be identified in this recording."}</p>

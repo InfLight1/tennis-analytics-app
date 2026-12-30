@@ -139,10 +139,11 @@ def local_app(folder):
     m = dev_server.modal_app
     m.MODELS_DIR = str(folder / "models")
     Path(m.MODELS_DIR).mkdir(exist_ok=True)
-    for name, source in ((m.BALL_MODEL_NAME, ROOT / "runs/detect/tennis_ball_m3/weights/best.pt"), (m.PLAYER_MODEL_NAME, ROOT / "Code/yolo26s.pt")):
+    for name, source in ((m.BALL_MODEL_NAME, ROOT / "runs/detect/tennis_ball_m3/weights/best.pt"), (m.PLAYER_MODEL_NAME, ROOT / "Code/yolo26s.pt"),
+                         (m.LOOKS_NAME, ROOT / "Models/dinov2_vits14.pt")):              # no speech model: the score is not listened for
         if not (target := Path(m.MODELS_DIR) / name).exists():
             shutil.copy(source, target)
-    for name in ("detect_chunk_remote", "camera_path_remote", "merge_detection_remote", "run_cpu_pipeline_remote", "make_watch_copy_remote",
+    for name in ("detect_chunk_remote", "camera_path_remote", "hear_score_remote", "merge_detection_remote", "run_cpu_pipeline_remote", "make_watch_copy_remote",
                  "to_pipeline_fps_remote", "run_full_job_remote", "finish_upload_remote", "finish_recording_remote"):
         setattr(m, name, Here(getattr(m, name)))
     m._alert_players = lambda *a: None

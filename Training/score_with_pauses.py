@@ -14,6 +14,7 @@ import itertools
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -26,6 +27,7 @@ import camera_steady  # noqa: E402
 import config  # noqa: E402
 import hit_sounds  # noqa: E402
 import player_appearance  # noqa: E402
+import play_judge  # noqa: E402
 import point_finder  # noqa: E402
 import rally_outcomes  # noqa: E402
 import score_vs_scoreboard  # noqa: E402
@@ -224,6 +226,45 @@ def ends_right(vid, out, cuts, after_point, fps):
     return sum((n == pairs[0][0]) == (s == pairs[0][1]) for n, s in pairs), len(pairs)
 
 
+def load(vid, marked_at, doubles, cut=True, until_point=None, hold_still=False, run=None):
+    """Everything saved about a match, in the marked view, on the clock with the rests put back (cut=False: an uncut match, which
+    has them). later: the number each of the video's frames gets on that clock."""
+    folder = ROOT / "Training/exam_runs" / vid
+    video = folder / "video_30fps_1080p.mp4"
+    fps, seconds = camera_steady.probe(video)
+    config.MATCH_TYPE = "doubles" if doubles else "singles"
+    score_vs_scoreboard.APP_FPS = fps
+    path = camera_steady.load_path(folder / "camera_path.json")
+    boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
+    balls, people = (camera_steady.steady(d, *path, fps, 1920, 1080)
+                     for d in (pd.read_csv((run or folder / "m3_1080") / "raw_ball.csv"), boxes))
+    m = SimpleNamespace(video=video, fps=fps, boxes=boxes, steadied=people, court=np.load(folder / "image_to_court_1080p.npy"), cuts=None)
+    m.truth = truth = score_vs_scoreboard.load_truth(vid)
+    if until_point:
+        end = truth.time_s[truth.point == until_point].iloc[0] * fps + 1
+        balls, people = (d[d.frame <= end] for d in (balls, people))
+    m.cam = point_finder.find_camera(video, m.court, people, fps, path, marked_at * seconds)
+    if cut:
+        change = picture_change(video)
+        m.cuts = between_points(find_cuts(change, people, m.court, doubles), change, truth.time_s * fps, fps)
+        m.later = with_rests(len(change), m.cuts, truth, fps, score_vs_scoreboard.sides(truth, vid))
+    else:
+        m.later = np.arange(int(max(balls.frame.max(), people.frame.max())) + 1)
+    looks = folder / "looks.npz"                        # from train_play_judge.py look
+    looks = dict(np.load(looks)) if looks.exists() else None
+    m.balls, m.people, m.looks = (None if d is None else _on_clock(d, m.later) for d in (balls, people, looks))
+    if hold_still:
+        m.people = waiting(m.people, m.later[np.r_[0, m.cuts]], fps)
+    return m
+
+
+def _on_clock(table, later):
+    if isinstance(table, dict):
+        keep = table["frame"] < len(later)
+        return {k: later[v[keep]] if k == "frame" else v[keep] for k, v in table.items()}
+    return table[table.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("vid")
@@ -235,44 +276,29 @@ def main():
     ap.add_argument("--until-point", type=int, help="look at and score only the points up to this one (the other part is held back)")
     ap.add_argument("--waiting", action="store_true", help=f"hold the players still for {WAIT_S:.0f} s before each clip (see WAIT_S)")
     a = ap.parse_args()
-    config.MATCH_TYPE = "doubles" if a.doubles else "singles"
-    folder = a.run.resolve().parent
-    video = folder / "video_30fps_1080p.mp4"
-    fps, seconds = camera_steady.probe(video)
-    marked_s = a.marked_at * seconds
-    score_vs_scoreboard.APP_FPS = fps
-    path = camera_steady.load_path(folder / "camera_path.json")
-    boxes = pd.read_csv(folder / "raw_players_1080p.csv").dropna().reset_index(drop=True)
-    balls, people = (camera_steady.steady(d, *path, fps, 1920, 1080) for d in (pd.read_csv(a.run / "raw_ball.csv"), boxes))
-    steadied = people
-    truth = score_vs_scoreboard.load_truth(a.vid)
-    if a.until_point:
-        end = truth.time_s[truth.point == a.until_point].iloc[0] * fps + 1
-        balls, people = (d[d.frame <= end] for d in (balls, people))
-    court = np.load(folder / "image_to_court_1080p.npy")
-    cam = point_finder.find_camera(video, court, people, fps, path, marked_s)
-
-    change = picture_change(video)
-    cuts = between_points(find_cuts(change, people, court, a.doubles), change, truth.time_s * fps, fps)
-    later = with_rests(len(change), cuts, truth, fps, score_vs_scoreboard.sides(truth, a.vid))
-    balls, people = (d[d.frame < len(later)].assign(frame=lambda d: later[d.frame.to_numpy(int)]) for d in (balls, people))
-    if a.waiting:
-        people = waiting(people, later[np.r_[0, cuts]], fps)
+    m = load(a.vid, a.marked_at, a.doubles, until_point=a.until_point, hold_still=a.waiting, run=a.run)
+    fps, later = m.fps, m.later
+    unseen = ROOT / "Training/exam_runs" / a.vid / "play.npz"
+    if unseen.exists():                                     # a match the app's play_judge learned from: ask networks that never saw it
+        said = np.load(unseen)
+        play_judge.evidence = lambda looks, players, cam, fps, balls, doubles, frames: play_judge.per_frame(
+            said["frames"], said["play"], said["hit"], fps, frames)
     with contextlib.redirect_stdout(io.StringIO()):
-        events = point_finder.find_events(balls, people, court, 1920, cam, fps, a.workers, a.doubles, PausedSound(video, later, fps))
+        events = point_finder.find_events(m.balls, m.people, m.court, 1920, m.cam, fps, a.workers, a.doubles,
+                                          PausedSound(m.video, later, fps), looks=m.looks)
     unpaused = lambda frames: np.searchsorted(later, frames, side="right") - 1       # back to the video's own frames
     filmed = events.assign(frame=unpaused(events.frame))
     filmed.to_csv(a.run / "events_with_pauses.csv", index=False)                    # for train_hit_sounds.py
-    swaps = end_swaps(video, boxes, steadied, court, filmed)
+    swaps = end_swaps(m.video, m.boxes, m.steadied, m.court, filmed)
     out = rally_outcomes.rally_outcomes(events, fps, swaps)
     for k in ("start_frame", "end_frame"):                  # where the scoreboard was read
         out[k] = unpaused(out[k])
-    print(f"{len(cuts)} cuts, {(later[-1] + 1 - len(later)) / fps:.0f} s of rest put back{', players held still before them' if a.waiting else ''}")
-    df = score_vs_scoreboard.evaluate(a.vid, events, out, cuts)
+    print(f"{len(m.cuts)} cuts, {(later[-1] + 1 - len(later)) / fps:.0f} s of rest put back{', players held still before them' if a.waiting else ''}")
+    df = score_vs_scoreboard.evaluate(a.vid, events, out, m.cuts)
     df = df[df.point.between(a.after_point + 1, a.until_point or df.point.max())]
     df.to_csv(a.run / "points_with_pauses.csv", index=False)
     score_vs_scoreboard.report(a.vid, df)
-    print("  right ends  %d/%d" % ends_right(a.vid, out, cuts, a.after_point, fps))
+    print("  right ends  %d/%d" % ends_right(a.vid, out, m.cuts, a.after_point, fps))
 
 
 if __name__ == "__main__":

@@ -68,6 +68,8 @@ P = dict(                # every tunable number
     clearly_out=60.0,    # cm outside the court: no player goes on after a ball that lands there
     c_backward=20.0,     # nobody hits the ball fast toward the fence behind them: it was the other side
     reach=0.8, no_reach=1.5, c_reach=12.0,     # how far from a player's box in the picture (in body heights) the ball can be hit
+    play_s=5.0, play_event=1.0, play_max=3.0,            # what the look of the players (play_judge) adds, per unit of log odds, up to this
+                         # many: to a second of a rally, and to a hit (both that a point is on and that somebody there swings)
     sound_w=2.0, sound_max=5.0,          # what the sound (hit_sounds) adds to a hit or bounce, per unit of log odds, up to this many
 )
 DOUBLES = dict(          # four players hide the ball more often: a point needs less proof, but more room to the next one
@@ -700,9 +702,24 @@ def _heard_bonus(times, heard):
     return out
 
 
-def decode_chunk(fl, times, S, heard=None):
+def _play_bonus(times, pairs, fps, play):
+    """(pair, kind) what the look of the players adds to a flight: a point is on all the way, and somebody hits at its end"""
+    ia, ib = pairs
+    ta, tb = np.array(PAIRS).T
+    if play is None:
+        return 0.0
+    now = np.clip(np.round(times).astype(int), 0, len(play) - 1)
+    on, near, far = np.clip(play, -P["play_max"], P["play_max"]).T
+    so_far = np.concatenate([[0], np.cumsum(on)])[now] / fps
+    out = P["play_s"] * (so_far[ib] - so_far[ia])[:, None] * ~(np.isin(ta, DEAD) | np.isin(tb, DEAD))
+    for kind, swing in ((HN, near), (HF, far)):
+        out = out + P["play_event"] * (on + swing)[now][ib][:, None] * (tb == kind)
+    return out
+
+
+def decode_chunk(fl, times, S, heard=None, play=None):
     """Best sequence of rallies over one stretch of continuous ball data. S: its solved flights, from solve_batch.
-    heard: per frame what the sound says (hit_sounds)."""
+    heard: per frame what the sound says (hit_sounds). play: per frame what the look of the players says (play_judge)."""
     n = len(times)
     fps = fl.fps
     ia, ib = time_pairs(times, fps)
@@ -711,7 +728,7 @@ def decode_chunk(fl, times, S, heard=None):
     npair, nk = len(ia), len(PAIRS)
     ta, tb = np.array(PAIRS).T
     S = dict(S)
-    S["sc"] = S["sc"] + 3.0 - P["c_event"] + np.where(tb == NT, 5.0 - P["c_net"], 0)[None]
+    S["sc"] = S["sc"] + _play_bonus(times, (ia, ib), fps, play) + 3.0 - P["c_event"] + np.where(tb == NT, 5.0 - P["c_net"], 0)[None]
     span = (times[ib] - times[ia])[:, None]
     count = np.concatenate([[0], np.cumsum(fl.linked)])
     seen = count[np.searchsorted(fl.f, times[ib] - 1)] - count[np.searchsorted(fl.f, times[ia] + 2)]
@@ -1245,8 +1262,8 @@ def _solve_task(task):
 
 
 def _decode_task(task):
-    k, S, heard = task
-    return decode_chunk(*STRETCHES[k], S, heard)
+    k, S, heard, play = task
+    return decode_chunk(*STRETCHES[k], S, heard, play)
 
 
 @contextlib.contextmanager
@@ -1272,8 +1289,8 @@ def _solve(share, stretches):
     return [_joined(p) if p else None for p in parts]
 
 
-def _decode(share, solved, heard=None):
-    return [r for part in share(_decode_task, [(k, S, heard) for k, S in enumerate(solved)]) for r in part]
+def _decode(share, solved, heard=None, play=None):
+    return [r for part in share(_decode_task, [(k, S, heard, play) for k, S in enumerate(solved)]) for r in part]
 
 
 def _measure_ball_size(workers, stretches):
@@ -1321,19 +1338,19 @@ def _seen_sizes(task):
     return out
 
 
-def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None, sound=None):
+def find_events(ball, players, cam, fps, candidates, setups=None, workers=1, team=None, sound=None, play=None):
     """ball: linked ball table (one box per frame); candidates: every detector box; setups: serve formations
     [(start frame, end frame, serving side)] from serve_formation. Pixels must be the camera's. team: doubles, from
-    team_positions. sound: hit_sounds.Sound of the video."""
+    team_positions. sound: hit_sounds.Sound of the video. play: per frame what play_judge says."""
     singles = dict(P)
     P.update(DOUBLES if team is not None else {})
     try:
-        return _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound)
+        return _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound, play)
     finally:
         P.update(singles)
 
 
-def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound):
+def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sound, play):
     f, px = ball_arrays(ball)
     if len(f) < 8:
         return pd.DataFrame(columns=COLS)
@@ -1357,6 +1374,6 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sou
     P.update(_measure_ball_size(workers, stretches))
     with _helpers(workers, stretches) as share:
         solved = _solve(share, stretches)
-        rows = to_rows(_decode(share, solved), whole)
+        rows = to_rows(_decode(share, solved, play=play), whole)
         heard = sound.evidence(rows, cam, (np.arange(len(late)) + late) / fps) if sound is not None else None
-        return rows if heard is None else to_rows(_decode(share, solved, heard), whole)
+        return rows if heard is None else to_rows(_decode(share, solved, heard, play), whole)

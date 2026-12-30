@@ -150,6 +150,7 @@ from ultralytics import YOLO
 import ball_linker
 import config
 import motion_frames
+import player_looks
 
 import warnings
 # supervision 0.29 flags sv.ByteTrack as deprecated (removal in 0.30/0.31); the
@@ -290,11 +291,12 @@ def detect_chunk(
     player_track_id_offset=0,
     half=None,
     matrix=None,
+    looks_weights=None,
 ):
     """
     Raw detection for frames [start_frame, end_frame) only -- one unit of
     chunked, parallel detection (modal_app.detect_chunk_remote). Returns
-    (ball_candidates, player_rows) as lists of dicts; nothing is filtered.
+    (ball_candidates, player_rows, looks): lists of dicts, nothing filtered, and what the players look like (player_looks).
     The ball linker runs ONCE over all chunks' candidates afterwards
     (detection_merge.merge_and_link), so chunk boundaries never cut a ball
     trajectory.
@@ -314,6 +316,8 @@ def detect_chunk(
 
     matrix: the job's image -> court matrix; with config.BALL_FAR_ZOOM on, the far court is looked at
     a second time, cut out at full detail (far_zoom_boxes).
+
+    looks_weights: the picture model for player_looks; without it looks is None.
     """
     import torch
     if half is None:
@@ -345,6 +349,7 @@ def detect_chunk(
         next(frames, None)
     wanted = itertools.islice(frames, max(0, end_frame - start_frame))
 
+    looks = player_looks.Looks(looks_weights, cap.get(cv2.CAP_PROP_FPS) or config.TRACKER_FRAME_RATE) if looks_weights else None
     ball_candidates, player_rows = [], []
     frame_num = start_frame
     try:
@@ -372,6 +377,8 @@ def detect_chunk(
                     "x1": x1, "y1": y1, "x2": x2, "y2": y2,
                     "confidence": float(det.confidence[i]),
                 })
+            if looks:
+                looks.add(frame, frame_num, det.xyxy, [r["track_id"] for r in player_rows[len(player_rows) - len(det):]])
             frame_num += 1
     finally:
         frames.close()             # stop reading before the video is closed
@@ -379,7 +386,7 @@ def detect_chunk(
     print(f"Chunk {start_frame}-{end_frame}: {frame_num - start_frame} frames, "
           f"{len(ball_candidates)} ball candidates, {len(player_rows)} player rows "
           f"(imgsz {ball_imgsz}, half={half})")
-    return ball_candidates, player_rows
+    return ball_candidates, player_rows, looks and looks.table()
 
 
 def run_detection(
