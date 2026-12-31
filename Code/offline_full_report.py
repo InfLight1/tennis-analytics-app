@@ -68,8 +68,13 @@ def main():
     if a.video:
         import point_finder
         events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers,
-                                  doubles=a.match_type == "doubles")
+                                  doubles=a.match_type == "doubles", path_to=os.path.join(a.out_dir, "ball_path.npy"))
     if events is not None:
+        import point_watcher
+        balls = camera_steady.steady(cands, *camera, fps, frame_w, a.frame_height) if camera else cands
+        events = events.merge(point_watcher.watch(events, point_watcher.Reader(
+            a.video, balls, np.load(os.path.join(a.out_dir, "ball_path.npy")), np.load(a.matrix), fps, a.match_type == "doubles", camera)),
+            on="rally_id", how="left")
         if a.whisper:
             import score_calls
             events = score_calls.add(events, score_calls.listen(a.video, a.whisper), fps)

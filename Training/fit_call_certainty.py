@@ -1,6 +1,7 @@
 """Grow the trees of Code/call_certainty.py from call_certainty_calls.csv: one row per call on a tuning match with a scoreboard,
-with its signs and whether it was right. Run after the signs or the way a rally's end is read have changed (then the table has
-to be collected again too). Needs scikit-learn, which the app does not.
+with its signs and whether it was right. What point_watcher saw comes from networks that never saw that match
+(train_point_watcher.py watch). Run after the signs or the way a rally's end is read have changed (then the table has to be
+collected again too). Needs scikit-learn, which the app does not.
 
     python Training/fit_call_certainty.py            leave one match out, then write Code/call_certainty.npz
 """
@@ -20,7 +21,8 @@ TREES, SMALLEST_LEAF, SIGNS_PER_SPLIT = 200, 8, 0.3
 
 
 def grow(calls):
-    """The arrays of call_certainty.npz."""
+    """The arrays of call_certainty.npz. Every call counts twice, once as if nobody had watched: the app must do without too."""
+    calls = pd.concat([calls, calls.assign(**dict.fromkeys(call_certainty.SEEN_BY_WATCHER, 0.0))])
     forest = RandomForestClassifier(TREES, min_samples_leaf=SMALLEST_LEAF, max_features=SIGNS_PER_SPLIT, random_state=0, n_jobs=4)
     forest.fit(calls[call_certainty.SIGNS].to_numpy(np.float32), calls.right.to_numpy(int))
     trees = [t.tree_ for t in forest.estimators_]

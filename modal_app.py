@@ -6,6 +6,7 @@ Pages and API: web_app. A match goes through run_full_job_remote:
   detect_chunk_remote      ball and player boxes and what the players look like, in parallel GPU pieces (detection.py)
   camera_path_remote       how the phone moved after the court was marked (camera_steady.py)
   hear_score_remote        the score being called between points (score_calls.py), on a GPU
+  watch_points_remote      who won, judged from the video around the end of each rally (point_watcher.py), in parallel GPU pieces
   merge_detection_remote   the pieces put together
   run_cpu_pipeline_remote  hits, bounces, points and winners (point_finder.py), then the report and the tips.
                            A court the 3D step can't read uses the older 2D one (analysis.py).
@@ -140,6 +141,7 @@ def _job_paths(job_id: str) -> dict:
         "ball_candidates_debug_path": f"{d}/ball_candidates_debug.csv",
         "match_csv_path": f"{d}/match_data.csv",
         "events_csv_path": f"{d}/rally_events.csv",
+        "ball_path": f"{d}/ball_path.npy",        # where the ball is in the picture, for point_watcher.py
         "resolved_events_csv_path": f"{d}/rally_events_resolved.csv",
         "stable_events_csv_path": f"{d}/rally_events_stable.csv",
         "report_json_path": f"{d}/match_report.json",
@@ -481,6 +483,48 @@ def _looks(p: dict):
     return {k: np.concatenate([part[k] for part in parts]) for k in parts[0].files} if parts else None
 
 
+WATCHERS = 4             # reading 4K takes 2-3 s a rally, so the rallies are split over this many machines
+
+
+@app.function(image=gpu_image, gpu=DETECTION_GPU, cpu=8.0, memory=8192, volumes={VOLUME_PATH: volume}, timeout=1200)
+def watch_points_remote(job_id: str, part: int):
+    """Two networks watch the end of every WATCHERS-th rally (point_watcher). -> its table"""
+    import sys
+    if "/root/Code" not in sys.path:
+        sys.path.insert(0, "/root/Code")
+    import cv2
+    import numpy as np
+    import pandas as pd
+    import camera_steady
+    import point_watcher
+
+    volume.reload()
+    p = _job_paths(job_id)
+    cap = cv2.VideoCapture(p["video_path"])
+    fps, width, height = (cap.get(k) for k in (cv2.CAP_PROP_FPS, cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT))
+    cap.release()
+    camera, balls = camera_steady.load_path(p["camera_path"]), _raw_boxes(p)[0]
+    if camera:
+        balls = camera_steady.steady(balls, *camera, fps, width, height)
+    doubles = (_read_json(f"{p['job_dir']}/match.json", {}) or {}).get("type") == "doubles"
+    reader = point_watcher.Reader(p["video_path"], balls, np.load(p["ball_path"]), np.load(p["matrix_path"]), fps, doubles, camera)
+    events = pd.read_csv(p["events_csv_path"])
+    return point_watcher.watch(events[events.rally_id.isin(np.unique(events.rally_id)[part::WATCHERS])], reader)
+
+
+def _watched(job_id, p, events):
+    """The events with what point_watcher saw. It only helps: when anything about it fails, the calls stand without it."""
+    import pandas as pd
+    try:
+        events.to_csv(p["events_csv_path"], index=False)
+        volume.commit()
+        said = pd.concat(watch_points_remote.starmap([(job_id, part) for part in range(WATCHERS)]))
+        return events.merge(said, on="rally_id", how="left")
+    except Exception as e:
+        print(f"[job {job_id}] the ends of the points were not watched: {e!r}")
+        return events
+
+
 # cpu=16: the 3D ball flights are fitted in small batches on every core
 @app.function(image=cpu_image, volumes={VOLUME_PATH: volume}, cpu=16.0, memory=16384, timeout=3600, retries=1,  # 50-60 min videos need more than 30 min headroom and about 11 GB
               # ANTHROPIC_API_KEY for insights.py; created with
@@ -541,7 +585,9 @@ def run_cpu_pipeline_remote(job_id: str):
                 events_3d = point_finder.run(*boxes, np.load(p["matrix_path"]), p["video_path"], video_fps,
                                              camera_steady.load_path(p["camera_path"]), _marked_moment(p),
                                              workers=32,              # cpu=16 is 32 threads
-                                             doubles=config.MATCH_TYPE == "doubles", looks=_looks(p))
+                                             doubles=config.MATCH_TYPE == "doubles", looks=_looks(p), path_to=p["ball_path"])
+                if events_3d is not None:
+                    events_3d = _watched(job_id, p, events_3d)
                 if events_3d is not None and os.path.exists(p["heard_path"]):
                     import score_calls
                     events_3d = score_calls.add(events_3d, pd.read_csv(p["heard_path"]), video_fps)

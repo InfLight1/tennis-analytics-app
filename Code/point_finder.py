@@ -27,6 +27,8 @@ OTHER_MOMENTS = (0.2, 0.4, 0.6, 0.8)             # of the video
 BETTER = 0.02                # the marked court stays unless the app's own find explains the picture better than this
 FORMATION_BEFORE, FORMATION_AFTER = 20, 75       # frames around a formation in which its serve is hit
 CUT_SLACK = 10
+HEIGHTS = dict(hit=100.0, net=60.0, bounce=3.0)       # cm: about where the ball is at such an event
+SEEN_NEAR = 4                # frames: a ball seen this close to an event shows where it was
 
 BALL_XY = ["pixel_x", "pixel_y", "x1", "y1", "x2", "y2"]
 
@@ -89,10 +91,10 @@ def _scaled(df, cols, s):
 
 
 def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKER_FRAME_RATE, workers=1, doubles=False, sound=None,
-                only_cuts=None, looks=None):
+                only_cuts=None, looks=None, path_to=None):
     """balls: every ball box; players: every player box (both in the marked view, `width` pixels wide).
     camera: from fit_camera. sound: hit_sounds.Sound of the video. only_cuts: a list of frames ->
-    those where the video was really cut. looks: from player_looks. -> rally_events_resolved rows."""
+    those where the video was really cut. looks: from player_looks. path_to: a file for ball_path. -> rally_events_resolved rows."""
     s = WIDTH / width
     balls, players = _scaled(balls, BALL_XY, s), _scaled(players, ["x1", "y1", "x2", "y2"], s)
     balls = balls[ball_flight.over_our_court(camera, balls[["pixel_x", "pixel_y"]].to_numpy(float),
@@ -122,7 +124,27 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
         suspects = only_cuts(suspects)
     elif doubles:
         suspects = []                # partners swap places, which looks like a cut
-    return point_rules.without_dead_touches(add_formations(events, lineups, suspects), doubles)
+    events = point_rules.without_dead_touches(add_formations(events, lineups, suspects), doubles)
+    if path_to:
+        np.save(path_to, ball_path(linked, events, camera, total))
+    return events
+
+
+def ball_path(linked, events, camera, frames):
+    """(frames, 3) where the ball is in the picture (WIDTH pixels wide), and whether that is known just then or only from
+    before and after. While it is out of sight, the engine's own hits and bounces show the way."""
+    linked = linked.dropna(subset=["pixel_x"])
+    seen = linked.frame.to_numpy(int)
+    known = events[events.event_type.isin(list(HEIGHTS)) & events.table_x.notna()]
+    when = known.frame.to_numpy(int)
+    at = camera.project(np.c_[known.table_x, known.table_y, known.event_type.map(HEIGHTS)])[0]
+    after = np.searchsorted(seen, when)
+    apart = np.minimum(*(np.abs(seen[np.clip(after - k, 0, len(seen) - 1)] - when) for k in (0, 1)))
+    room = 500
+    use = (apart > SEEN_NEAR) & np.isfinite(at).all(1) & (at > -room).all(1) & (at < np.array(camera.size) + room).all(1)
+    f, xy = np.r_[seen, when[use]], np.r_[linked[["pixel_x", "pixel_y"]].to_numpy(float), at[use]]
+    order, now = np.argsort(f, kind="stable"), np.arange(frames)
+    return np.stack([*(np.interp(now, f[order], xy[order, k]) for k in (0, 1)), np.isin(now, f)], 1)
 
 
 def _picture(video, seconds):
@@ -134,9 +156,10 @@ def _picture(video, seconds):
     return image if ok else None        # HDR too: in normal colour the white lines stand out less from a sunny court
 
 
-def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1, doubles=False, looks=None):
+def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, workers=1, doubles=False, looks=None, path_to=None):
     """The whole step for one video. balls, players: raw boxes in the video's own pixels; path: camera_steady path;
-    marked_at: the second of the video the court was marked on; looks: from player_looks. -> events, or None when the older step should be used."""
+    marked_at: the second of the video the court was marked on; looks: from player_looks; path_to: a file for
+    ball_path. -> events, or None when the older step should be used."""
     image = _picture(video, marked_at)
     if image is None or not len(balls) or not len(players):
         return None
@@ -148,7 +171,7 @@ def run(balls, players, image_to_court, video, fps, path=None, marked_at=0.0, wo
     if camera.coverage < MIN_COVERAGE:
         return None
     return find_events(balls, players, image_to_court, width, camera, fps, workers, doubles, hit_sounds.Sound(video),
-                       lambda frames: video_cuts.real_cuts(video, frames, workers), looks)
+                       lambda frames: video_cuts.real_cuts(video, frames, workers), looks, path_to)
 
 
 def _between_pieces(events, frames, fps):

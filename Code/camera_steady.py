@@ -141,7 +141,7 @@ def load_path(path):
     return np.array(d["times"]), [None if p is None else np.array(p) for p in d["poses"]]
 
 
-def _maps(frames, times, poses, fps, width, height):
+def maps(frames, times, poses, fps, width, height):
     """One matrix per frame number: video pixels -> marked view (between looks, the court corners are interpolated)."""
     ok = np.array([p is not None for p in poses])
     corners = np.float32([[0, 0.35 * H], [W, 0.35 * H], [W, 0.8 * H], [0, 0.8 * H]])
@@ -157,7 +157,7 @@ def to_marked_view(seconds, times, poses, width, height):
     around = np.argsort(np.abs(np.asarray(times) - seconds))[:2]
     if any(poses[i] is None for i in around):
         return None
-    return _maps([seconds], np.asarray(times), poses, 1.0, width, height)[0]
+    return maps([seconds], np.asarray(times), poses, 1.0, width, height)[0]
 
 
 def steady(df, times, poses, fps, width, height, undo=False):
@@ -167,10 +167,10 @@ def steady(df, times, poses, fps, width, height, undo=False):
     if not len(df) or all(p is None for p in poses):
         return df
     frames = np.unique(df["frame"].to_numpy())
-    maps = _maps(frames, np.asarray(times), poses, fps, width, height)
+    moves = maps(frames, np.asarray(times), poses, fps, width, height)
     if undo:
-        maps = np.linalg.inv(maps)
-    T = maps[np.searchsorted(frames, df["frame"].to_numpy())]
+        moves = np.linalg.inv(moves)
+    T = moves[np.searchsorted(frames, df["frame"].to_numpy())]
     for x, y in (("pixel_x", "pixel_y"), ("x1", "y1"), ("x2", "y2")):
         v = df[[x, y]].to_numpy(float)
         p = np.einsum("nij,nj->ni", T, np.c_[v, np.ones(len(v))])

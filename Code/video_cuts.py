@@ -13,6 +13,13 @@ TIMES, MORE = 3.5, 0.22              # how many times more the picture changes, 
                                      # cuts in edited videos: at least 4.5 and 0.36; of the key frames: at most 2.9 and 0.10
 
 
+def stands_out(change, at, off):
+    """change: how much each picture differs from the one before it. Is there a cut at `at`, or up to `off` places from it?"""
+    here = np.zeros(len(change), bool)
+    here[at - off:at + off + 1] = True
+    return bool(change[here].max() > max(TIMES * np.median(change[~here]), change[~here].max() + MORE))
+
+
 def is_cut(video, frame):
     if frame < AROUND:
         return False
@@ -27,10 +34,7 @@ def is_cut(video, frame):
     cap.release()
     if len(pictures) < 2 * AROUND:
         return False
-    change = np.abs(np.diff(np.stack(pictures), axis=0)).mean((1, 2))
-    here = np.zeros(len(change), bool)
-    here[AROUND - NEAR:AROUND + NEAR - 1] = True
-    return bool(change[here].max() > max(TIMES * np.median(change[~here]), change[~here].max() + MORE))
+    return stands_out(np.abs(np.diff(np.stack(pictures), axis=0)).mean((1, 2)), AROUND - 1, NEAR - 1)
 
 
 def real_cuts(video, suspects, workers=1):
