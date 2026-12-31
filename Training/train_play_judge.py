@@ -21,6 +21,7 @@ from torch import nn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "Code"), str(ROOT / "Training")]
+import ball_flight  # noqa: E402
 import camera_steady  # noqa: E402
 import play_judge  # noqa: E402
 import score_with_pauses  # noqa: E402
@@ -30,7 +31,7 @@ from run_exam_match import DOUBLES  # noqa: E402
 from video_splits import SCOREBOARD, UNCUT  # noqa: E402
 
 RUNS, HITS, MODEL = ROOT / "Training/exam_runs", Path(__file__).with_name("play_judge_hits.csv"), ROOT / "Models/dinov2_vits14.pt"
-MARKED_AT = {"XQ0P5aH3Kes": 0.2, "TCiGekz3NIA": 0.43333, "Zi5lvqmDCoM_s1": 0.4911, **{v: 0.5 for v in UNCUT if v not in ("XQ0P5aH3Kes", "TCiGekz3NIA")}}
+MARKED_AT = {"XQ0P5aH3Kes": 0.2, "TCiGekz3NIA": 0.43333, "Zi5lvqmDCoM_s1": 0.4911, "iyczs3jqKec": 0.45, **{v: 0.5 for v in UNCUT if v not in ("XQ0P5aH3Kes", "TCiGekz3NIA", "iyczs3jqKec")}}
 # Where the scoreboard is, in fractions of the picture: a player in front of it must not give the answer away.
 BOARDS = {**{v: [(0.09, 0.855, 0.40, 1)] for v in UNCUT}, **{v: [(0, 0.81, 0.40, 1)] for v in ("lGhyuHr3yek", "6yZtZLDnrpA", "YCRwTk-vIWs")},
           **{f"mAZ0_2fYReU_s{i}": [(0, 0.81, 0.40, 1)] for i in (1, 2, 3)}, "aICPp4iQeTY": [(0, 0, 0.31, 0.15)],
@@ -71,6 +72,7 @@ def inputs(vid):
     if not kept.exists() or kept.stat().st_mtime < (RUNS / vid / "looks.npz").stat().st_mtime:
         m = score_with_pauses.load(vid, MARKED_AT.get(vid, 0.42), vid in DOUBLES, cut=vid not in UNCUT)
         balls, people = (d.assign(**{c: 2.0 * d[c] for c in ("x1", "y1", "x2", "y2")}) for d in (m.balls, m.people))
+        people = people[~ball_flight.onlookers(people, m.cam, m.fps, vid in DOUBLES)]
         frames, x, there, xy = play_judge.inputs(m.looks, people, m.cam, m.fps, balls, vid in DOUBLES)
         np.savez_compressed(kept, frames=frames, x=x.astype(np.float16), there=there, xy=xy, later=m.later, fps=m.fps)
     with np.load(kept) as f:

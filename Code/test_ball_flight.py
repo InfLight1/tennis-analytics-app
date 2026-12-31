@@ -147,6 +147,29 @@ class Doubles(unittest.TestCase):
         hitter = ball_flight.closest(team, 60, np.arange(60), np.repeat(at_net, 60, 0))[30]
         np.testing.assert_allclose(hitter[1], [1750, 620], atol=60)
 
+    def crowd(self, *standing):
+        """(boxes, who each is) of people standing for 40 s, each a (place along, place across) or a function of the frame"""
+        cam, rows = phone(), []
+        for f in range(0, 1200, 5):
+            for who, at in enumerate(standing):
+                x, y = at(f) if callable(at) else at
+                foot, head = cam.project([[x, y, 0], [x, y, 175]])[0]
+                h = foot[1] - head[1]
+                rows.append(dict(frame=f, track_id=who, x1=foot[0] - h / 5, x2=foot[0] + h / 5, y1=head[1], y2=foot[1], confidence=0.9))
+        return pd.DataFrame(rows), cam
+
+    def left_out(self, doubles, *standing):
+        people, cam = self.crowd(*standing)
+        return people.track_id[ball_flight.onlookers(people, cam, FPS, doubles)].value_counts().to_dict()
+
+    def test_a_line_judge_is_no_player(self):
+        judge = lambda f: (2950, 250 if f // 300 % 2 else 600)          # changes sides after every point
+        self.assertEqual(self.left_out(True, (-20, 480), (900, 200), (2450, 190), (1750, 620), judge), {4: 240})
+        self.assertEqual(self.left_out(False, (-20, 480), (2450, 190), judge), {2: 240})
+
+    def test_players_are_never_left_out(self):
+        self.assertEqual(self.left_out(True, (-350, 480), (900, 200), (2450, 190), (1750, 620)), {})
+        self.assertEqual(self.left_out(False, (-20, 480), (2800, 1100)), {})          # far behind and wide, but nobody else is there
 
     @staticmethod
     def lineup(near, near_partner, far, far_partner, frames=60):

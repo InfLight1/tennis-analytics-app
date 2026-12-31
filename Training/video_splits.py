@@ -28,7 +28,9 @@ SCOREBOARD = {"lGhyuHr3yek": "dev", "mAZ0_2fYReU_s1": "dev", "mAZ0_2fYReU_s2": "
 UNCUT = {"XQ0P5aH3Kes": "dev", "swv1gRRUvMQ": "dev", "ZXs7vniJpKI": "dev", "Xb0Y4lmUQIk": "exam", "585n41Iksh0": "dev",  # singles
          "TCiGekz3NIA": "dev", "vYhlvjCenpM": "dev", "zTlspiz7vRg": "exam", "vwCpyqR7FtY": "exam",                       # doubles
          "bgrEcxcKY9w": "exam", "mC3Bi_PkJp0": "exam", "UOIqirrhdAU": "exam", "hrkOeFn2WcA": "exam", "G591pjmYlV4": "exam",      # the fair test of Dec 29, singles
-         "f-p4e0gFAbc": "exam", "RjArlX0clok": "exam", "YSJCoAgrVcQ": "exam", "va15GyyLm7s": "exam", "VD2lGVUdaoA": "exam"}      # and doubles
+         "f-p4e0gFAbc": "exam", "RjArlX0clok": "exam", "YSJCoAgrVcQ": "exam", "va15GyyLm7s": "exam", "VD2lGVUdaoA": "exam",      # and doubles
+         "iyczs3jqKec": "dev", "etUS9dev46Y": "dev", "kLTY9Z1RKzE": "dev",                             # singles, added Dec 31
+         "0u5BRSudJtI": "dev", "alF6O0f2bQQ": "dev", "faUO_tKt0-Y": "dev", "REWcyfgALq8": "dev"}      # doubles, the same
 SCOREBOARD |= UNCUT
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT) + tuple(UNCUT)
 

@@ -60,6 +60,7 @@ P = dict(                # every tunable number
     size_a=1.0, size_b=0.0,              # how big the ball looks: a times its true size + b (4K px); measured per video
     size_sig=4.0, size_w=0.7, size_tol=2.5,        # px: how far one box, and a whole flight, may be off that
     person_cm=172.0, feet_px=8.0,        # doubles: how tall a player is, and how far off the feet of a box can be
+    room_behind=300.0, room_beside=150.0,      # cm: how far behind the baseline and beside the court a player is at home
     beside_net=80.0,     # doubles: someone further outside the sidelines than this (cm) at the net is on a bench or a chair
     far_min_x=2250.0, far_serve_x=2400.0, early=14,
     setup=20.0, no_setup=6.0, setup_after=60, toss_w=0.5,
@@ -140,6 +141,25 @@ def team_positions(players, cam):
     d = d.sort_values(["track_id", "frame"])
     d[["x", "y"]] = d.groupby("track_id")[["x", "y"]].transform(lambda v: v.rolling(15, center=True, min_periods=1).median())
     return d
+
+
+def onlookers(players, cam, fps, doubles):
+    """(boxes,) True for people by the court who are not playing: line judges, ball kids, a coach behind the fence.
+    Each side has two players (one in singles): those closest to the playing area. Whoever is one too many there for a
+    good part of ten seconds is left out for all ten, so nobody flickers in and out."""
+    out = np.zeros(len(players), bool)
+    d = team_positions(players.assign(box=np.arange(len(players))), cam)
+    if not len(d):
+        return out
+    beside = P["room_beside"] + (ALLEY if doubles else 0)
+    away = (np.maximum((d.x - NET_X).abs() - NET_X - P["room_behind"], 0)
+            + np.maximum(-d.y - beside, 0) + np.maximum(d.y - WID - beside, 0))
+    d["away"] = away.groupby(d.track_id).transform(lambda v: v.rolling(31, center=True, min_periods=1).median())
+    d["far"], d["part"] = d.x >= NET_X, d.frame // int(10 * fps)
+    d["extra"] = (d.groupby(["frame", "far"]).away.rank(method="first") > (2 if doubles else 1)) & (d.away > 0)
+    person = d.groupby(["track_id", "part", "far"])
+    out[d.box[(person.extra.transform("mean") > 0.3) & (person.away.transform("median") > 0)]] = True
+    return out
 
 
 def _first_per_side(d, order, nframes):

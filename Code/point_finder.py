@@ -102,6 +102,7 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
     balls = balls[~next_court.left_out(balls, camera)].reset_index(drop=True)
     if not len(balls) or not len(players):
         return None
+    players = players[~ball_flight.onlookers(players, camera, fps, doubles)].reset_index(drop=True)
     total = int(max(balls.frame.max(), players.frame.max())) + 1
     linked = pd.DataFrame(ball_linker.link_ball_detections(balls.to_dict("records"), total, frame_w=WIDTH))
     linked["type"] = "ball"

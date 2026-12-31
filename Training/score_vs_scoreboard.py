@@ -33,14 +33,16 @@ NEAR_AT_START = {"bgrEcxcKY9w": 1, "f-p4e0gFAbc": 1, "mC3Bi_PkJp0": 1, "RjArlX0c
                  "5fTw6ytQS60": 0, "7xlUkHCd-gU": 1, "bls_gnuo6bQ": 0, "Nt-0qipdSfk": 0, "y5mLcMDKhA": 1,
                  "lTyVR5LnRr8": 1, "JjTnY3O61Jw": 1,          # ... and by who served (57 of 66 and 32 of 51 agree)
                  "hjDXclS8FCo": 0, "XD7pOGqj5AI": 1, "mqlqrA7Vk7Q": 0,
-                 "oKb5BrB7vNg": 0, "YI9KjALM9q8": 1, "lUI09mQGEdA": 1, "5lNqTW9qFqs": 1, "JReOUveKesY": 0, "aICPp4iQeTY": 1}
+                 "oKb5BrB7vNg": 0, "YI9KjALM9q8": 1, "lUI09mQGEdA": 1, "5lNqTW9qFqs": 1, "JReOUveKesY": 0, "aICPp4iQeTY": 1,
+                 "0u5BRSudJtI": 1, "iyczs3jqKec": 0, "alF6O0f2bQQ": 0, "etUS9dev46Y": 1, "faUO_tKt0-Y": 1, "kLTY9Z1RKzE": 1}
 
 # Read off the pictures by the players' clothes, for every match here and without looking at the app's calls (Dec 27):
 TIEBREAK_ENDS = {"6yZtZLDnrpA": "after 1, then every 4", "XD7pOGqj5AI": "after 1, then every 4",
                  "hjDXclS8FCo": "never"}                                    # the others: every 6
 FOLLOWS_UNTIL = {"oKb5BrB7vNg": 56, "5lNqTW9qFqs": 69}      # the last point before the scoreboard loses track of the play
 SERVES_FIRST = {"bgrEcxcKY9w": 1, "f-p4e0gFAbc": 1, "mC3Bi_PkJp0": 0, "RjArlX0clok": 1, "UOIqirrhdAU": 0, "YSJCoAgrVcQ": 1,
-                "XQ0P5aH3Kes": 0, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "swv1gRRUvMQ": 1, "zTlspiz7vRg": 0, "Xb0Y4lmUQIk": 1}                       # scoreboard row that serves the first point, where its serve dot does not follow the play
+                "XQ0P5aH3Kes": 0, "TCiGekz3NIA": 1, "ZXs7vniJpKI": 0, "vYhlvjCenpM": 1, "swv1gRRUvMQ": 1, "zTlspiz7vRg": 0, "Xb0Y4lmUQIk": 1,
+                "0u5BRSudJtI": 0, "iyczs3jqKec": 1, "alF6O0f2bQQ": 1, "etUS9dev46Y": 0, "faUO_tKt0-Y": 1, "kLTY9Z1RKzE": 1}                       # scoreboard row that serves the first point, where its serve dot does not follow the play
 
 
 def load_truth(vid):
