@@ -222,6 +222,15 @@ def out_of_reach(players, cam, f, px, nframes):
     return pd.DataFrame(out).rolling(5, center=True, min_periods=1).min().to_numpy()         # the seen moment closest to them
 
 
+def out_of_sight(team, off, nframes):
+    """(nframes, 2), doubles: only one of the partners is seen and the ball is out of reach of that one, so whoever hits it there
+    is the other one, outside the picture. off: from out_of_reach."""
+    seen = team.groupby([team.frame, np.where(team.x < NET_X, 0, 1)]).size().unstack()
+    seen = seen.reindex(index=range(nframes), columns=[0, 1]).fillna(0).rolling(11, center=True, min_periods=1).max()
+    near = pd.DataFrame(off).interpolate(limit=15, limit_direction="both").to_numpy()
+    return (seen < 2).to_numpy() & (np.nan_to_num(near) > P["reach"])
+
+
 def ball_arrays(ball):
     b = ball.dropna(subset=["pixel_x"])
     if "type" in b:
@@ -1375,11 +1384,13 @@ def _find_events(ball, players, cam, fps, candidates, setups, workers, team, sou
     if len(f) < 8:
         return pd.DataFrame(columns=COLS)
     nframes = int(f.max()) + 200
+    off = out_of_reach(players, cam, f, px, nframes)
     if team is None:
-        pl, who = players_by_side(players, cam, nframes), {}
+        pl, who = players_by_side(players, cam, nframes), dict(off=off)
     else:
-        pl, who = closest(team, nframes, f, px), dict(servers=_bridged(deepest(team, nframes)), alley=ALLEY)
-    who["off"] = out_of_reach(players, cam, f, px, nframes)
+        gone = out_of_sight(team, off, nframes)[..., None]
+        pl = np.where(gone, np.nan, closest(team, nframes, f, px))
+        who = dict(servers=_bridged(deepest(team, nframes)), alley=ALLEY, off=np.where(gone[..., 0], np.nan, off))
     boxes = candidate_boxes(candidates, f, px)
     parts = [c for c in chunks(f, int(1.8 * fps)) if len(c) >= 8]
     who["late"] = late = frame_timing.lateness([(f[c], px[c]) for c in parts], int(boxes[0].max()) + 1)

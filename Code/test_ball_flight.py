@@ -147,6 +147,16 @@ class Doubles(unittest.TestCase):
         hitter = ball_flight.closest(team, 60, np.arange(60), np.repeat(at_net, 60, 0))[30]
         np.testing.assert_allclose(hitter[1], [1750, 620], atol=60)
 
+    def test_a_partner_outside_the_picture_can_hit_the_ball(self):
+        """Only the partner at the net is seen when the last shot is hit, and the ball not until it is well on its way."""
+        cam = phone()
+        balls, people, times = scene(cam, partners=PARTNERS)
+        balls = balls[(balls.frame < times[4] - 4) | (balls.frame > times[4] + 25)]
+        people = people[(people.track_id != 0) | (people.frame < times[3] - 25)]
+        ev = point_finder.find_events(balls, people, court_matrix(cam), 3840, cam, FPS, doubles=True)
+        self.assertEqual(ev.player_side[ev.event_type == "hit"].tolist(), ["near", "far", "near"])
+        self.assertEqual(ev.event_type.iloc[-1], "bounce")
+
     def crowd(self, *standing):
         """(boxes, who each is) of people standing for 40 s, each a (place along, place across) or a function of the frame"""
         cam, rows = phone(), []
