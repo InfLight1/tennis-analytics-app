@@ -13,11 +13,13 @@ Usage:
 """
 
 import argparse
+from collections import deque
 import csv
 import itertools
 import time
 
 import cv2
+import numpy as np
 from ultralytics import YOLO
 
 import config
@@ -41,6 +43,7 @@ def main():
     ap.add_argument("--far-zoom-model", help="ball model for the zoom pass (default: the main ball model)")
     ap.add_argument("--width", type=int, help="shrink frames to this width first (1920 = 1080p filming); coordinates stay in the video's own pixels")
     ap.add_argument("--motion", action="store_true", help="motion ball model: feed three moments in one picture (motion_frames.py)")
+    ap.add_argument("--skip", help="per frame whether to leave it out (.npy), for stretches without players")
     ap.add_argument("--far-split", action="store_true",
                     help="inside the far-court box keep only the zoom pass's boxes")
     a = ap.parse_args()
@@ -71,7 +74,6 @@ def main():
     frames = motion_frames.read_ahead(motion_frames.read_frames(cap, a.width, step))
     zoom_box = None
     if a.far_zoom_matrix:
-        import numpy as np
         m = np.load(a.far_zoom_matrix)
         if a.width:   # matrix is for the video's own pixels: map it to the shrunk frame
             s = vw / a.width
@@ -83,9 +85,17 @@ def main():
     with open(a.out_csv, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["frame", "pixel_x", "pixel_y", "x1", "y1", "x2", "y2", "confidence"])
-        fn = 0
-        wanted = itertools.islice(frames, a.end_frame + 1)
-        for frame, r, pr in detection.both_models(model, player_model, wanted, a.conf, a.imgsz, detection.fp16_kwargs(a.half)):
+        skip, looked = np.load(a.skip) if a.skip else np.zeros(0, bool), deque()
+
+        def wanted():
+            for i, frame in enumerate(itertools.islice(frames, a.end_frame + 1)):
+                if i >= len(skip) or not skip[i]:
+                    looked.append(i)
+                    yield frame
+
+        fn = before = -1
+        for frame, r, pr in detection.both_models(model, player_model, wanted(), a.conf, a.imgsz, detection.fp16_kwargs(a.half)):
+            before, fn = fn, looked.popleft()
             found = list(zip(r.boxes.xyxy.tolist(), r.boxes.conf.tolist()))
             if zoom_box:
                 if a.far_split:
@@ -99,16 +109,17 @@ def main():
                 w.writerow([fn, (x1 + x2) / 2, (y1 + y2) / 2, x1, y1, x2, y2, c])
             if player_model is not None:
                 import supervision as sv
+                for _ in range(min(fn - before - 1, config.PLAYER_TRACKER_LOST_BUFFER + 1)):
+                    tracker.update_with_detections(sv.Detections.empty())        # nobody there: forget who was
                 det = tracker.update_with_detections(sv.Detections.from_ultralytics(pr))
                 for i, (x1, y1, x2, y2) in enumerate((det.xyxy * k).tolist()):
                     pw.writerow([fn, "player", int(det.tracker_id[i]), (x1 + x2) / 2, (y1 + y2) / 2,
                                  x1, y1, x2, y2, float(det.confidence[i])])
-            fn += 1
             if fn % 250 == 0:
                 print(f"  {fn} frames, {time.time() - t0:.0f}s", flush=True)
     if a.players_out:
         pf.close()
-    print(f"done: {fn} frames -> {a.out_csv}")
+    print(f"done: {fn + 1} frames -> {a.out_csv}")
 
 
 if __name__ == "__main__":

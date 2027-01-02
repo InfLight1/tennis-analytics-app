@@ -30,7 +30,9 @@ UNCUT = {"XQ0P5aH3Kes": "dev", "swv1gRRUvMQ": "dev", "ZXs7vniJpKI": "dev", "Xb0Y
          "bgrEcxcKY9w": "exam", "mC3Bi_PkJp0": "exam", "UOIqirrhdAU": "exam", "hrkOeFn2WcA": "exam", "G591pjmYlV4": "exam",      # the fair test of Dec 29, singles
          "f-p4e0gFAbc": "exam", "RjArlX0clok": "exam", "YSJCoAgrVcQ": "exam", "va15GyyLm7s": "exam", "VD2lGVUdaoA": "exam",      # and doubles
          "iyczs3jqKec": "dev", "etUS9dev46Y": "dev", "kLTY9Z1RKzE": "dev",                             # singles, added Dec 31
-         "0u5BRSudJtI": "dev", "alF6O0f2bQQ": "dev", "faUO_tKt0-Y": "dev", "REWcyfgALq8": "dev"}      # doubles, the same
+         "0u5BRSudJtI": "dev", "alF6O0f2bQQ": "dev", "faUO_tKt0-Y": "dev", "REWcyfgALq8": "dev",      # doubles, the same
+         "B0oW0iWp_3M": "dev",                                       # doubles, added Jan 1
+         "XS-0uLS-6T8": "dev", "VUU4yyIl064": "dev", "JHUURyOR69U": "dev", "bV6nfOtSyaM": "dev", "V5lBBy626Y4": "dev"}   # singles, the same
 SCOREBOARD |= UNCUT
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT) + tuple(UNCUT)
 

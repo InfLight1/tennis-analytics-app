@@ -27,7 +27,7 @@ from video_splits import EXAM_LIGHT, SCOREBOARD, UNCUT  # noqa: E402
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
            "Nt-0qipdSfk", "7xlUkHCd-gU", "aICPp4iQeTY", "XD7pOGqj5AI", "lUI09mQGEdA", "5lNqTW9qFqs", "JReOUveKesY", "TCiGekz3NIA", "vYhlvjCenpM", "zTlspiz7vRg", "vwCpyqR7FtY",
            "f-p4e0gFAbc", "RjArlX0clok", "YSJCoAgrVcQ", "va15GyyLm7s", "VD2lGVUdaoA", "0u5BRSudJtI", "alF6O0f2bQQ", "faUO_tKt0-Y",
-           "REWcyfgALq8"}
+           "REWcyfgALq8", "B0oW0iWp_3M"}
 # Graphics an uploader added, which no phone recording has: black borders to crop (w:h:x:y in the file's own pixels)
 # and panels to gray out (x, y, w, h at 1920x1080), such as a small court map whose moving dots look like balls.
 MAP_AND_SCORE = [(0, 0, 600, 190), (1625, 0, 295, 475)]
@@ -105,6 +105,9 @@ def main():
             cmd += ["--players-out", str(players)]
         if a.motion:
             cmd.append("--motion")
+        if a.vid in UNCUT:
+            np.save(run / "skip.npy", main_view.nobody_there(np.load(video.with_suffix(".on.npy")), fps))
+            cmd += ["--skip", str(run / "skip.npy")]
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
         subprocess.run(cmd, check=True, cwd=ROOT / "Code", env=env)
     import camera_steady

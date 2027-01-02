@@ -12,7 +12,8 @@ import cv2
 import numpy as np
 
 SMALL = 80, 45
-SAME_VIEW = 0.80               # how alike a frame and the usual picture are; close-ups stay under 0.4
+SAME_VIEW = 0.60               # how alike the lines of a frame and of the usual picture are; close-ups stay under 0.2, title
+                               # cards over the court under 0.6
 WIPE_S, SHORTEST_S = 0.4, 1.5  # a wipe between cameras; a main view shorter than this is part of one
 HOLD_S = 2.0
 LOOK, LOOK_FPS = (192, 108), 10        # the pictures that are searched for replays
@@ -34,13 +35,42 @@ def _frames(src, vf, size, fmt):
             yield np.frombuffer(b, np.uint8)
 
 
+def _lines(small):
+    """Per picture its steps in brightness from one pixel to the next, all pictures equally strong: the lines of the court
+    stay the same when the sun and the shadows move. small: (pictures, pixels) gray."""
+    w, h = SMALL
+    look = small.reshape(-1, h, w).astype(np.float32)[:, :, :w // 2 - 1]
+    steps = [np.clip(np.diff(look, axis=k), -25, 25).reshape(len(look), -1) for k in (1, 2)]
+    flat = np.concatenate(steps, axis=1)
+    flat -= flat.mean(axis=1, keepdims=True)
+    return flat / (np.linalg.norm(flat, axis=1, keepdims=True) + 1e-6)
+
+
+def _main_looks(lines):
+    """One usual picture per minute of the main camera, as (minutes, pixels). lines: one picture per second."""
+    some, minute = lines[::5], np.arange(0, len(lines), 5) // 60
+    alike = some @ some.T > SAME_VIEW
+    comes_back = sum(alike[:, minute == m].any(axis=1).astype(int) for m in np.unique(minute))      # a title card can stay for longer
+    on = lines @ np.median(some[alike[comes_back.argmax()]], axis=0) > SAME_VIEW * 0.9
+    for _ in range(20):                                    # from there on to the minutes with another light
+        there = np.flatnonzero(on)
+        looks = []
+        for middle in np.arange(30, len(lines) + 30, 60):
+            usual = np.median(lines[there[np.abs(there - middle).argsort()[:120]]], axis=0)
+            looks.append(usual / np.linalg.norm(usual))
+        before, on = on, np.concatenate([lines[60 * m:60 * m + 60] @ u for m, u in enumerate(looks)]) > SAME_VIEW
+        if (on == before).all():
+            break
+    return np.array(looks)
+
+
 def on_main_view(small, fps):
     """Per frame: is this the main camera? small: (frames, pixels) gray."""
-    usual = np.median(small[::int(10 * fps)], axis=0)
-    usual -= usual.mean()
-    flat = small.astype(np.float32)
-    flat -= flat.mean(axis=1, keepdims=True)
-    on = flat @ usual / np.sqrt((flat ** 2).sum(axis=1) * (usual ** 2).sum() + 1e-6) > SAME_VIEW
+    looks = _main_looks(_lines(small[np.arange(0, len(small), fps).astype(int)]))
+    on = np.zeros(len(small), bool)
+    for m, usual in enumerate(looks):
+        part = slice(int(np.ceil(60 * m * fps)), int(np.ceil(60 * (m + 1) * fps)) if m + 1 < len(looks) else len(small))
+        on[part] = _lines(small[part]) @ usual > SAME_VIEW
     wipe = np.ones(2 * int(WIPE_S * fps) + 1, np.uint8)
     on = cv2.erode(on.astype(np.uint8)[None], wipe[None])[0] > 0
     for a, z in runs(on):
@@ -93,6 +123,14 @@ def without_replays(src, on, fps):
     return on
 
 
+def nobody_there(on, fps):
+    """Per frame of the video that rewrite makes: is it only the empty court?"""
+    back = np.full(len(on), 10 ** 9)                       # when the main view next starts
+    for a, z in reversed(runs(on)):
+        back[:a] = a
+    return ~on & (back - np.arange(len(on)) > int(HOLD_S * fps))
+
+
 def empty_court(src, on, fps, count=61):
     """The usual full-size picture of the main camera, as yuv420p."""
     at = np.flatnonzero(on)
@@ -112,10 +150,7 @@ def rewrite(src, dst, thin, fps, panels):
     small = np.array(list(_frames(src, thin, SMALL, "gray")))
     on = without_replays(src, on_main_view(small, fps), fps)
     np.save(Path(dst).with_suffix(".on.npy"), on)
-    court, hold = empty_court(src, on, fps), int(HOLD_S * fps)
-    back = np.full(len(on), 10 ** 9)                       # per frame: when the main view next starts
-    for a, z in reversed(runs(on)):
-        back[:a] = a
+    court, empty = empty_court(src, on, fps), nobody_there(on, fps)
     silent = Path(dst).with_suffix(".silent.mp4")
     boxes = ",".join(f"drawbox={x}:{y}:{w}:{h}:color=gray:t=fill" for x, y, w, h in panels) or "null"
     enc = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{W}x{H}",
@@ -130,10 +165,10 @@ def rewrite(src, dst, thin, fps, panels):
                 enc.stdin.write(frame)
             waiting = 0
             enc.stdin.write(frame)
-        elif back[i] - i <= hold:
-            waiting += 1
-        else:
+        elif empty[i]:
             enc.stdin.write(court)
+        else:
+            waiting += 1
     enc.stdin.close()
     enc.wait()
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(silent), "-i", str(src), "-map", "0:v", "-map", "1:a?",
