@@ -11,6 +11,7 @@ The numbers that squeeze the picture model's output (mean, sd, basis) are kept a
 """
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+import json
 import sys
 
 import cv2
@@ -31,12 +32,16 @@ from run_exam_match import DOUBLES  # noqa: E402
 from video_splits import SCOREBOARD, UNCUT  # noqa: E402
 
 RUNS, HITS, MODEL = ROOT / "Training/exam_runs", Path(__file__).with_name("play_judge_hits.csv"), ROOT / "Models/dinov2_vits14.pt"
-MARKED_AT = {"XQ0P5aH3Kes": 0.2, "TCiGekz3NIA": 0.43333, "Zi5lvqmDCoM_s1": 0.4911, "iyczs3jqKec": 0.45, **{v: 0.5 for v in UNCUT if v not in ("XQ0P5aH3Kes", "TCiGekz3NIA", "iyczs3jqKec")}}
+COURTS = json.loads((ROOT / "Training/auto_label_cache/courts.json").read_text()) if (ROOT / "Training/auto_label_cache/courts.json").exists() else {}
+# The moment of the video its court was marked at, as a share of its length:
+MARKED_AT = {**{v: COURTS.get(v, {}).get("at", 0.5) for v in UNCUT}, "XQ0P5aH3Kes": 0.2, "TCiGekz3NIA": 0.43333, "Zi5lvqmDCoM_s1": 0.4911}
 # Where the scoreboard is, in fractions of the picture: a player in front of it must not give the answer away.
 BOARDS = {**{v: [(0.09, 0.855, 0.40, 1)] for v in UNCUT}, **{v: [(0, 0.81, 0.40, 1)] for v in ("lGhyuHr3yek", "6yZtZLDnrpA", "YCRwTk-vIWs")},
           **{f"mAZ0_2fYReU_s{i}": [(0, 0.81, 0.40, 1)] for i in (1, 2, 3)}, "aICPp4iQeTY": [(0, 0, 0.31, 0.15)],
           "y5mLcMDKhA": [(0, 0.70, 0.38, 0.87)], "bls_gnuo6bQ": [(0, 0.77, 0.32, 0.95)], "Nt-0qipdSfk": [(0, 0.82, 0.22, 0.96)]}
-WIDE, PLAYERS_LAYERS, EPOCHS, SEEDS, FOLDS = 64, 2, 4, 2, 7
+WIDE, PLAYERS_LAYERS, EPOCHS, SEEDS, FOLDS = 64, 2, 4, 4, 7
+EARLIER = 2                      # networks that learned from the first 30 recordings (play4, play5, hit4, hit5), kept: all together
+                                 # 2,223 of 2,908 right winners, the four new ones alone 2,203, these two alone 2,199
 QUIET_PER_HIT = 12                       # moments without a hit to learn from, for each one with
 NOBODY, SURELY_NOBODY = -0.7, -1.7       # mean log odds of play over a "point" that was none
 
@@ -199,6 +204,17 @@ def examples(y, kind, use):
     return (torch.from_numpy(a).cuda() for a in (i, who, y[i, who].astype(np.float32)))
 
 
+def with_earlier(vid, frames, play, hit):
+    """The answers together with those of the earlier networks that never saw this match, as the app averages them"""
+    kept = RUNS / vid / "play_earlier.npz"
+    if not kept.exists():
+        return play, hit
+    before = np.load(kept)
+    assert (before["frames"] == frames).all()
+    share = EARLIER / (EARLIER + SEEDS)
+    return [(1 - share) * now + share * before[k] for now, k in ((play, "play"), (hit, "hit"))]
+
+
 def told_apart(y, p):
     yes, no = p[y == 1], np.sort(p[y == 0])
     return (np.searchsorted(no, yes) + np.searchsorted(no, yes, "right")).mean() / 2 / len(no)
@@ -238,9 +254,11 @@ def main():
     print(f"{len(matches)} matches, {sum(len(m['x']) for m in matches)} moments")
     first = one_round(matches, hits)
     for m, (play, hit) in zip(matches, one_round(matches, hits, first).values()):
+        play, hit = with_earlier(m["vid"], m["frames"], play, hit)
         np.savez(RUNS / m["vid"] / "play.npz", frames=m["frames"], play=play, hit=hit)
     answers = [labels(m, hits, first[m["vid"]][0]) for m in matches]
-    kept = {k: play_judge._weights()[k] for k in ("mean", "sd", "basis")}
+    made_now = tuple(f"{kind}{seed}/" for kind in ("play", "hit") for seed in range(SEEDS))
+    kept = {k: v for k, v in play_judge._weights().items() if not k.startswith(made_now)}
     for kind, k in (("play", 0), ("hit", 1)):
         y = np.concatenate([a[k].reshape(len(a[k]), -1) for a in answers])
         data, known = Moments(matches, kind), list(examples(y, kind, np.ones(len(y), bool)))

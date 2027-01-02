@@ -18,10 +18,11 @@ def in_player_terms(table, labels, cols):
 
 def by_player(outcomes_df, end_swaps=None):
     """One row per rally: near_player, far_player, server and point_winner (None without a call).
-    end_swaps: optional {rally_id: player_1_is_at_far_end} from player_appearance.rally_end_swaps (the outfits). Without it
-    the ends come from the column 'swapped' (score_reader); without that the players never change ends."""
-    if end_swaps is None:
-        end_swaps = dict(zip(outcomes_df.rally_id.astype(int), outcomes_df.swapped)) if "swapped" in outcomes_df else {}
+    The ends come from the column 'swapped' (score_reader); without it from end_swaps, {rally_id: player_1_is_at_far_end} from
+    player_appearance.rally_end_swaps (the outfits); without that the players never change ends."""
+    if "swapped" in outcomes_df:
+        end_swaps = dict(zip(outcomes_df.rally_id.astype(int), outcomes_df.swapped))
+    end_swaps = end_swaps or {}
     rows = []
     for r in outcomes_df.sort_values("rally_id").itertuples():
         near, far = PLAYERS[::-1] if end_swaps.get(int(r.rally_id), False) else PLAYERS

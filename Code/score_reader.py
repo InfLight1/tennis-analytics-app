@@ -26,6 +26,8 @@ SURE, UNSURE = 0.89, 0.62             # the winner, for calls that are not / are
 PLAYERS_CALL = 0.99                   # the winner, set by the players in the report
 SERVING_TEAM = 0.56                   # doubles: the share of points the serving team wins (227 of 403); in singles it was half
 SERVER, DEUCE, ENDS = 0.95, 0.90, 0.98
+MISREAD_ENDS = 0.05                   # the players' looks were misread all match long ...
+MISREAD_STAY = 0.97                   # ... and then the ends they tell change after any rally, this seldom
 MISSED, EXTRA = 0.04, 0.03            # points the app never saw; rallies that were not a point
 RESTS_S = 15.0, 45.0, 60.0            # how long nobody plays, in four classes: up to these, and longer
 REST = dict(                          # how often each class comes ...
@@ -148,6 +150,12 @@ class _NoGames:
         self.start = np.where(self.swapped, 0, 0.25)
 
 
+def _ends_sure(r):
+    """How sure this reading is who stands at which end"""
+    sure = r.get("ends_sure", ENDS)
+    return ENDS if pd.isna(sure) else min(sure, ENDS)
+
+
 def _likelihoods(board, r):
     """(server wins, returner wins, no point) for one reading: how well it fits each state."""
     n = len(board.near_serves)
@@ -157,7 +165,8 @@ def _likelihoods(board, r):
     if r["deuce"] is not None:
         fit *= np.where(board.hitting, 0.5, np.where(board.deuce == r["deuce"], DEUCE, 1 - DEUCE))
     if r["swapped"] is not None:
-        fit *= np.where(board.swapped == r["swapped"], ENDS, 1 - ENDS)
+        sure = _ends_sure(r)
+        fit *= np.where(board.swapped == r["swapped"], sure, 1 - sure)
     if r.get("lined_up") is not None:
         hitting, point = (LINED_UP_HITTING, LINED_UP) if r["lined_up"] else (1 - LINED_UP_HITTING, 1 - LINED_UP)
         fit *= np.where(board.hitting, hitting / point, 1.0)
@@ -254,8 +263,11 @@ _BOARDS = {}
 def read(readings):
     """readings: one dict per point in order, near_serves / deuce / swapped / near_won each True, False or None, and sure =
     how likely near_won is right; edge, if not 0.5: the share of points the serving side wins; heard: score_calls.fits.
-    -> (one dict per reading: the chance that the near player won, that it was no point, ..., and was a score heard before it;
-    the format of play that fits best)"""
+    -> (one dict per reading: the chance that the near player won, that it was no point, ..., was a score heard before it, and
+    do the ends fit the match; the format of play that fits best)"""
+    misread = _ends_misread(readings)
+    if misread:
+        readings = [dict(r, swapped=None) for r in readings]
     seen, fits = _best([dict(r, heard=None) for r in readings]), False
     if any(r.get("heard") for r in readings):
         heard = _best(readings)
@@ -265,7 +277,21 @@ def read(readings):
             seen = heard
     for f, r in zip(seen[1], readings):
         f["heard"] = bool(fits and score_calls.clear(r.get("heard")))
+        f["ends_fit"] = not misread
     return seen[1:]
+
+
+def _ends_misread(readings):
+    """Do the players' ends, as their looks tell them, fit the rest so badly that they are more likely misread all match long?
+    One reading of all looks makes them all, so they are right or wrong together."""
+    told = [(r["swapped"], _ends_sure(r)) for r in readings if r["swapped"] is not None]
+    if not told:
+        return False
+    readings = [dict(r, heard=None) for r in readings]
+    by_chance = np.log(0.5) + sum(np.log(MISREAD_STAY if a[0] == b[0] else 1 - MISREAD_STAY) for a, b in zip(told, told[1:]))
+    without = _best([dict(r, swapped=None) for r in readings])[0]
+    fitting = _best(readings)[0] - sum(np.log(sure) for _, sure in told)       # 0 for every reading that fits, less for the others
+    return bool(without + by_chance + np.log(MISREAD_ENDS / (1 - MISREAD_ENDS)) > fitting)
 
 
 def _best(readings):
@@ -283,7 +309,8 @@ def _best(readings):
 
 def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
     """More columns for the outcome rows of point_rules.decide, the same for all pieces of a point: 'deuce', served from
-    the deuce side; 'swapped', the players' ends by their outfits (end_swaps); 'rest', seconds since the point before (nan
+    the deuce side; 'swapped' and 'ends_sure', the players' ends by their looks (end_swaps: yes or no, or how likely) and how
+    sure that is; 'rest', seconds since the point before (nan
     across a cut in the video); 'doubt', how often play that looks like this is no point; 'lined_up', somebody was seen
     lining up to serve; 'heard', the score called before it."""
     hits = events[events.event_type == "hit"].sort_values("frame").drop_duplicates("rally_id").set_index("rally_id")
@@ -320,7 +347,8 @@ def add_readings(events, out, end_swaps=None, fps=config.TRACKER_FRAME_RATE):
             before = starts[rows.rally_id.iloc[-1]]
         out["heard"] = [told.get(p) for p in out.point]
     if end_swaps is not None:
-        out["swapped"] = [bool(end_swaps.get(int(r), False)) for r in out.rally_id]
+        likely = np.array([float(end_swaps.get(int(r), 0.5)) for r in out.rally_id])
+        out["swapped"], out["ends_sure"] = likely > 0.5, np.maximum(likely, 1 - likely)
     return out
 
 
@@ -347,7 +375,7 @@ def correct(out):
     sure = lambda r: r.certainty if pd.notna(getattr(r, "certainty", np.nan)) else UNSURE if r.unsure else SURE
     edge = SERVING_TEAM if config.MATCH_TYPE == "doubles" else 0.5
     readings = [dict(edge=edge, near_serves=r.server == "near" if r.server in OTHER else None, deuce=known(r.deuce),
-                     swapped=known(getattr(r, "swapped", None)), near_won=r.winner == "near",
+                     swapped=known(getattr(r, "swapped", None)), ends_sure=getattr(r, "ends_sure", ENDS), near_won=r.winner == "near",
                      lined_up=known(getattr(r, "lined_up", None)), heard=score_calls.fits(getattr(r, "heard", None)),
                      sure=PLAYERS_CALL if manual[r.Index] else sure(r),
                      doubt=EXTRA if manual[r.Index] else getattr(r, "doubt", EXTRA), rest=getattr(r, "rest", np.nan))
@@ -386,7 +414,7 @@ def correct(out):
         out.loc[last, "serve_fault"] = missed
         out.loc[last, "chance"] = round(max(f["near_won"], 1 - f["near_won"]), 3)
         out.loc[last, "unsure"] = out.chance[last] < CLEAR
-    if "swapped" not in out and np.mean([f["loose"] for f in found]) < 0.5:
+    if ("swapped" not in out or not found[0]["ends_fit"]) and np.mean([f["loose"] for f in found]) < 0.5:
         ends = pd.Series([float(f["swapped"] > 0.5) for f in found], index=decided.index)
         out["swapped"] = ends.reindex(out.index).bfill().ffill() == 1       # a point's row is its last one
     print(f"[score] followed the score ({how or 'normal games'}): {changed} of {len(readings)} winners corrected, "

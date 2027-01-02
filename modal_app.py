@@ -631,17 +631,18 @@ def run_cpu_pipeline_remote(job_id: str):
     resolved_events_df.to_csv(p["resolved_events_csv_path"], index=False)
 
     # -- scoring Pass 2: near/far -> match-stable player_1/player_2 ---------
-    # who is at which end, by the outfits (falls back to the score)
-    look_alike = False
+    # who is at which end: the events say it (player_ends), else the outfits, else the score
+    look_alike, end_swaps = False, None
+    told = "swapped" in resolved_events_df and resolved_events_df["swapped"].notna().any()
     try:
         import numpy as np
         appearance = mods["player_appearance"]
         on_court = appearance.people_on_court(match_data_df, np.load(p["matrix_path"]))
-        end_swaps = appearance.rally_end_swaps(p["video_path"], video_pixels_df, resolved_events_df, on_court)
-        look_alike = end_swaps is None and n_total >= appearance.MIN_RALLIES
+        if not told:
+            end_swaps = appearance.rally_end_swaps(p["video_path"], video_pixels_df, resolved_events_df, on_court)
+            look_alike = end_swaps is None and n_total >= appearance.MIN_RALLIES
     except Exception as e:
         print(f"[job {job_id}] appearance check failed, reading the ends off the score: {e}")
-        end_swaps = None
     outcomes_df = rally_outcomes.rally_outcomes(resolved_events_df, fps=video_fps or config.TRACKER_FRAME_RATE,
                                                 end_swaps=end_swaps)
     per_point_df = scoring.by_player(outcomes_df, end_swaps)

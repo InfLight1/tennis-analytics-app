@@ -106,6 +106,23 @@ class Score(unittest.TestCase):
         points = match()
         self.assertEqual(score_reader.correct(seen(points, ends=False, sit_down_s=20)).swapped.tolist(), [p["swapped"] for p in points])
 
+    def test_ends_misread_all_match_long_do_not_mislead_the_score(self):
+        points = match(GAMES * 2)
+        wrong = seen([dict(p, swapped=k // 9 % 2 == 1) for k, p in enumerate(points)])
+        wrong["rest"] = seen(points).rest
+        out = score_reader.correct(wrong)
+        self.assertEqual(out.swapped.tolist(), [p["swapped"] for p in points])
+        self.assertEqual(out.winner.tolist(), ["near" if p["near_won"] else "far" for p in points])
+
+    def test_how_sure_the_looks_are_about_the_ends_counts(self):
+        points = match()
+        for sure, weight in ((0.9, 0.9), (1.0, score_reader.ENDS), (None, score_reader.ENDS)):
+            told = [dict(p, swapped=p["swapped"] != (k == 12), **({"ends_sure": sure} if sure else {})) for k, p in enumerate(points)]
+            self.assertEqual(score_reader._ends_sure(told[12]), weight)
+            found, how = score_reader.read(told)                  # one rally misread does not upset the score
+            self.assertEqual([f["near_won"] > 0.5 for f in found], [p["near_won"] for p in points])
+            self.assertEqual([f["swapped"] > 0.5 for f in found], [p["swapped"] for p in points])
+
     def test_a_change_of_ends_rules_out_staying_put(self):
         """Half the winners misread: the format must still come from the ends."""
         rng = np.random.default_rng(1)

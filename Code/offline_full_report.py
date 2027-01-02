@@ -38,6 +38,7 @@ def main():
     ap.add_argument("--camera", help="camera path (camera_steady.save_path): corrects for a bumped or swaying phone")
     ap.add_argument("--marked-at", type=float, default=0.0, help="second of --video the court was marked on")
     ap.add_argument("--whisper", help="Whisper's weights (Training/pack_whisper.py): listen for the score being called")
+    ap.add_argument("--looks", help="what the players look like (player_looks, .npz): who hits, and who is at which end")
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     a = ap.parse_args()
 
@@ -68,7 +69,7 @@ def main():
     if a.video:
         import point_finder
         events = point_finder.run(cands, players, np.load(a.matrix), a.video, fps, camera, a.marked_at, a.workers,
-                                  doubles=a.match_type == "doubles", path_to=os.path.join(a.out_dir, "ball_path.npy"))
+                                  doubles=a.match_type == "doubles", looks=a.looks and dict(np.load(a.looks)), path_to=os.path.join(a.out_dir, "ball_path.npy"))
     if events is not None:
         import point_watcher
         balls = camera_steady.steady(cands, *camera, fps, frame_w, a.frame_height) if camera else cands
@@ -87,7 +88,7 @@ def main():
         resolved = player_identity.relabel_events_to_near_far(classified, labels)
     resolved.to_csv(P["resolved"], index=False)
     swaps = None
-    if a.video:
+    if a.video and not ("swapped" in resolved and resolved.swapped.notna().any()):
         import player_appearance
         seen = pd.read_csv(P["match"])
         on_court = player_appearance.people_on_court(seen, np.load(a.matrix))

@@ -163,7 +163,7 @@ def build_profiles(events_df, match_df=None, names=None, end_swaps=None, fps=Non
         # assignments. Changing a call must not swap the players on later clips.
         fields = ["rally_id", "server", "winner", "loser", "reason", "error_type",
                   "serve_fault", "start_frame", "end_frame", "n_hits"]
-        fields += [c for c in ("point", "unsure", "deuce", "swapped", "rest", "doubt", "lined_up", "heard", "certainty", "beaten_by")
+        fields += [c for c in ("point", "unsure", "deuce", "swapped", "ends_sure", "rest", "doubt", "lined_up", "heard", "certainty", "beaten_by")
                    if c in seen]
         attempts = seen[fields].astype(object).where(seen[fields].notna(), None)
         result["_review_basis"] = {

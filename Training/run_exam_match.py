@@ -22,12 +22,13 @@ sys.path.insert(0, str(ROOT / "Training"))
 import config  # noqa: E402
 import frame_copies  # noqa: E402
 import main_view  # noqa: E402
-from video_splits import EXAM_LIGHT, SCOREBOARD, UNCUT  # noqa: E402
+from video_splits import EXAM_LIGHT, SCOREBOARD, SECOND_HALVES, UNCUT  # noqa: E402
 
 DOUBLES = {"mzwn-XM7fS8", "6yZtZLDnrpA", "lTyVR5LnRr8", "y5mLcMDKhA", "JjTnY3O61Jw", "5fTw6ytQS60", "bls_gnuo6bQ",
            "Nt-0qipdSfk", "7xlUkHCd-gU", "aICPp4iQeTY", "XD7pOGqj5AI", "lUI09mQGEdA", "5lNqTW9qFqs", "JReOUveKesY", "TCiGekz3NIA", "vYhlvjCenpM", "zTlspiz7vRg", "vwCpyqR7FtY",
            "f-p4e0gFAbc", "RjArlX0clok", "YSJCoAgrVcQ", "va15GyyLm7s", "VD2lGVUdaoA", "0u5BRSudJtI", "alF6O0f2bQQ", "faUO_tKt0-Y",
            "REWcyfgALq8", "B0oW0iWp_3M"}
+DOUBLES |= {f"{vid}_s2" for vid in SECOND_HALVES if vid in DOUBLES}
 # Graphics an uploader added, which no phone recording has: black borders to crop (w:h:x:y in the file's own pixels)
 # and panels to gray out (x, y, w, h at 1920x1080), such as a small court map whose moving dots look like balls.
 MAP_AND_SCORE = [(0, 0, 600, 190), (1625, 0, 295, 475)]
@@ -118,6 +119,8 @@ def main():
         if not path.exists():
             camera_steady.save_path(path, *camera_steady.camera_path(video, marked_s, hwaccel=True))
         extra += ["--camera", str(path)]
+    if (out / "looks.npz").exists():                       # from train_play_judge.py look
+        extra += ["--looks", str(out / "looks.npz")]
     subprocess.run([PY, "-B", str(ROOT / "Code" / "offline_full_report.py"), "--cands", str(cands),
                     "--players", str(players), "--matrix", str(matrix), "--frame-height", str(h),
                     "--frame-width", str(w), "--match-type", "doubles" if a.vid in DOUBLES else "singles",

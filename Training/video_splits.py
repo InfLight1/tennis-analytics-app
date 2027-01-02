@@ -33,6 +33,10 @@ UNCUT = {"XQ0P5aH3Kes": "dev", "swv1gRRUvMQ": "dev", "ZXs7vniJpKI": "dev", "Xb0Y
          "0u5BRSudJtI": "dev", "alF6O0f2bQQ": "dev", "faUO_tKt0-Y": "dev", "REWcyfgALq8": "dev",      # doubles, the same
          "B0oW0iWp_3M": "dev",                                       # doubles, added Jan 1
          "XS-0uLS-6T8": "dev", "VUU4yyIl064": "dev", "JHUURyOR69U": "dev", "bV6nfOtSyaM": "dev", "V5lBBy626Y4": "dev"}   # singles, the same
+# the second hour of matches above whose first 50 minutes are used, added Jan 2:
+SECOND_HALVES = ["REWcyfgALq8", "alF6O0f2bQQ", "faUO_tKt0-Y", "B0oW0iWp_3M", "iyczs3jqKec", "vYhlvjCenpM",
+                 "JHUURyOR69U", "etUS9dev46Y", "TCiGekz3NIA", "VUU4yyIl064", "0u5BRSudJtI"]
+UNCUT |= {f"{vid}_s2": UNCUT[vid] for vid in SECOND_HALVES}
 SCOREBOARD |= UNCUT
 RESERVED = DEVELOPMENT + tuple(EXAM_LIGHT) + tuple(UNCUT)
 

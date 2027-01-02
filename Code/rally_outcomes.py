@@ -299,7 +299,8 @@ OUTCOME_COLUMNS = ["rally_id", "server", "winner", "loser", "reason", "error_typ
 
 
 def rally_outcomes(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
-    """How every rally ended. end_swaps: which player is at which end ({rally_id: swapped}), one more check on the score."""
+    """How every rally ended. end_swaps: which player is at which end ({rally_id: swapped}), one more check on the score; only
+    used when the events don't say it themselves (column swapped, from player_ends)."""
     out = as_seen(events_df, fps, end_swaps)
     return score_reader.correct(out) if "point" in out else out
 
@@ -338,6 +339,8 @@ def as_seen(events_df, fps=config.TRACKER_FRAME_RATE, end_swaps=None):
     if DROP_BETWEEN_POINT_FEEDS and len(out):
         out = drop_between_point_feeds(out)
     if "formation" in events_df and len(out):
+        if "swapped" in events_df and events_df.swapped.notna().any():
+            end_swaps = events_df.groupby("rally_id").swapped.first().to_dict()
         out = score_reader.add_readings(events_df, point_rules.decide(events_df, out, fps), end_swaps, fps)
         out = call_certainty.add(events_df, out, fps)
     return out

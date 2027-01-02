@@ -1,7 +1,8 @@
 """
 Which player (or doubles team) is at which end, rally by rally.
 
-A wrong end hands every point of a game to the other player, so this matters more than any single point.
+A wrong end hands every point of a game to the other player, so this matters more than any single point. player_ends tells it
+better, from the picture model's numbers; the colours are asked when that step is missing or unsure.
 
 In every rally the colours of shirt and shorts are read at both ends, only from people on this court. When the players change
 ends, two outfits trade places: both ends change colour, and the change at one end is the opposite of the change at the

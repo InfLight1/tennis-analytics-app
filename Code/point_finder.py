@@ -16,12 +16,13 @@ import court_finder
 import hit_sounds
 import next_court
 import play_judge
+import player_ends
 import point_rules
 import serve_formation
 import video_cuts
 
 WIDTH = 3840                 # pixel settings are for 4K; smaller videos are scaled up to it
-MIN_COVERAGE = 0.6           # share of the court lines and net the camera must explain
+MIN_COVERAGE = 0.5           # share of the court lines and net the camera must explain (faint lines: 0.55 with a camera 1 cm off)
 SURE_COVERAGE = 0.8          # below this it is worked out on other moments of the match as well
 OTHER_MOMENTS = (0.2, 0.4, 0.6, 0.8)             # of the video
 BETTER = 0.02                # the marked court stays unless the app's own find explains the picture better than this
@@ -126,6 +127,9 @@ def find_events(balls, players, image_to_court, width, camera, fps=config.TRACKE
     elif doubles:
         suspects = []                # partners swap places, which looks like a cut
     events = point_rules.without_dead_touches(add_formations(events, lineups, suspects), doubles)
+    ends = player_ends.chances(looks, players, camera, fps, balls, doubles, events)
+    if ends:
+        events["swapped"] = events.rally_id.map(ends)
     if path_to:
         np.save(path_to, ball_path(linked, events, camera, total))
     return events
